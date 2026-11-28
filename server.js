@@ -27,6 +27,10 @@ const LOG_FILE = path.join(DATA_DIR, 'actions.log');
 const KNOWN_FILE = path.join(DATA_DIR, 'known.json');       // grants you've already seen
 const NOTIFIED_FILE = path.join(DATA_DIR, 'notified.json'); // grants we've already sent a notification for
 const EXPIRY_FILE = path.join(DATA_DIR, 'expiries.json');   // grants scheduled to be revoked automatically
+const POLICIES_FILE = path.join(DATA_DIR, 'policies.json'); // patterns you never want to allow, like "Bash(*)"
+const POLICY_NOTIFIED_FILE = path.join(DATA_DIR, 'policy-notified.json'); // grant+pattern pairs we've already notified about
+const CHANGELOG_FILE = path.join(DATA_DIR, 'changelog.json'); // a timestamped log of grants gained and lost
+const LAST_IDS_FILE = path.join(DATA_DIR, 'last-ids.json');   // every grant present as of the last changelog check
 const AI_NAME_RE = /claude|anthropic|openai|chatgpt|codex|cursor|codeium|windsurf|copilot|gemini|perplexity|ollama|lm ?studio|aider|cline|continue|tabnine|cody|sourcegraph|supermaven|mistral|groq|deepseek|huggingface/i;
 const OWN_LAUNCH_AGENT = 'local.ai-access-auditor';
 const GATE_TOKEN = crypto.randomBytes(16).toString('hex');   // only lets the Claude Code hook ask questions
@@ -2497,6 +2501,53 @@ function scanInherited() {
   return out;
 }
 
+// ---------- policies: patterns you never want to allow, like "Bash(*)" or "mcp-unapproved-*" ----------
+// Each pattern is matched, case-insensitively, against a grant's title and against "category: title",
+// so "Bash(*)" catches the tool permission and "MCP server: *" can flag every MCP server.
+function listPolicies() {
+  const v = readJson(POLICIES_FILE);
+  return Array.isArray(v) ? v.filter(p => typeof p === 'string' && p.trim()).map(p => p.trim().slice(0, 200)).slice(0, 50) : [];
+}
+function savePolicies(patterns) {
+  const list = [...new Set((Array.isArray(patterns) ? patterns : []).filter(p => typeof p === 'string' && p.trim()).map(p => p.trim().slice(0, 200)))].slice(0, 50);
+  saveFile(POLICIES_FILE, JSON.stringify(list, null, 2));
+  return listPolicies();
+}
+function policyRegex(pattern) {
+  const esc = pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
+  return new RegExp(`^${esc}$`, 'i');
+}
+function policyMatch(f, regs) {
+  const combo = `${f.category}: ${f.title}`;
+  const hit = regs.find(r => r.re.test(f.title) || r.re.test(combo));
+  return hit ? hit.p : null;
+}
+
+// ---------- change log: a timestamped record of grants gained and lost, for "what changed" over time ----------
+// Compares the current set of grants against the set as of the last time this ran, and appends an entry for
+// each one gained or lost. The very first run only takes a baseline: nothing existed "since before" yet.
+function recordChangeLog(list) {
+  const prev = readJson(LAST_IDS_FILE);
+  const cur = {};
+  list.forEach(f => { cur[f.id] = { agent: f.agent, title: f.title, category: f.category, risk: f.risk }; });
+  if (!prev || typeof prev !== 'object' || Array.isArray(prev)) { saveFile(LAST_IDS_FILE, JSON.stringify(cur, null, 2)); return; } // first run: just a baseline
+  const curSet = new Set(Object.keys(cur)), prevSet = new Set(Object.keys(prev));
+  const added = Object.keys(cur).filter(id => !prevSet.has(id));
+  const removed = Object.keys(prev).filter(id => !curSet.has(id));
+  if (!added.length && !removed.length) return; // nothing to record, and the saved snapshot is still accurate
+  const log = readJson(CHANGELOG_FILE) || [];
+  const at = new Date().toISOString();
+  added.forEach(id => log.push({ at, kind: 'added', id, ...cur[id] }));
+  removed.forEach(id => log.push({ at, kind: 'removed', id, ...prev[id] }));
+  saveFile(CHANGELOG_FILE, JSON.stringify(log.slice(-2000), null, 2));
+  saveFile(LAST_IDS_FILE, JSON.stringify(cur, null, 2));
+}
+function listChangelog(days) {
+  const log = readJson(CHANGELOG_FILE) || [];
+  const since = days > 0 ? Date.now() - days * 86400e3 : -Infinity;
+  return log.filter(e => Date.parse(e.at) >= since).sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+}
+
 function scanAll() {
   const tcc = scanTcc();
   const timing = process.env.AUDIT_TIMING ? {} : null; // how long each check takes (tests)
@@ -2541,6 +2592,12 @@ function scanAll() {
   }
   const knownSet = new Set(known);
   list.forEach(f => { f.isNew = !knownSet.has(f.id) && !f.reviewedAt; });
+  const patterns = listPolicies();
+  if (patterns.length) {
+    const regs = patterns.map(p => ({ p, re: policyRegex(p) }));
+    list.forEach(f => { f.policyMatch = policyMatch(f, regs); });
+  } else list.forEach(f => { f.policyMatch = null; });
+  recordChangeLog(list);
   return { scannedAt: new Date().toISOString(), findings: list, tcc: tcc.status, manual: MANUAL_CHECKS };
 }
 
@@ -2764,8 +2821,15 @@ function changes() {
   const toNotify = fresh.filter(f => !notified.has(f.id));
   if (toNotify.length) writeIds(NOTIFIED_FILE, [...notified, ...toNotify.map(f => f.id)]);
   const openHigh = r.findings.filter(f => f.risk === 'high' && !f.reviewedAt).length;
-  const slim = f => ({ id: f.id, agent: f.agent, title: f.title, category: f.category, risk: f.risk, detail: f.detail, revocable: REVOCABLE.includes(f.action.kind) });
-  return { scannedAt: r.scannedAt, total: r.findings.length, openHigh, new: fresh.map(slim), toNotify: toNotify.map(slim), expired, update: updateToNotify() };
+  // policy hits are notified once per grant+pattern pair, whether the grant is new or has been sitting there
+  // unreviewed since before the rule existed: a rule you add today should flag what already matches it
+  const policyHits = r.findings.filter(f => f.policyMatch);
+  const pnotified = new Set(readJson(POLICY_NOTIFIED_FILE) || []);
+  const toNotifyPolicy = policyHits.filter(f => !pnotified.has(`${f.id}::${f.policyMatch}`));
+  if (toNotifyPolicy.length) writeIds(POLICY_NOTIFIED_FILE, [...pnotified, ...toNotifyPolicy.map(f => `${f.id}::${f.policyMatch}`)]);
+  const slim = f => ({ id: f.id, agent: f.agent, title: f.title, category: f.category, risk: f.risk, detail: f.detail, revocable: REVOCABLE.includes(f.action.kind), policyMatch: f.policyMatch || null });
+  return { scannedAt: r.scannedAt, total: r.findings.length, openHigh, new: fresh.map(slim), toNotify: toNotify.map(slim),
+    policyCount: policyHits.length, toNotifyPolicy: toNotifyPolicy.map(slim), expired, update: updateToNotify() };
 }
 function ack(ids) {
   const known = readJson(KNOWN_FILE) || [];
@@ -3654,12 +3718,19 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/api/decisions') return send(res, 200, listDecisions());
     if (req.method === 'GET' && url.pathname === '/api/gate/status') return send(res, 200, gateStatus());
     if (req.method === 'GET' && url.pathname === '/api/changes') return send(res, 200, changes());
+    if (req.method === 'GET' && url.pathname === '/api/policies') return send(res, 200, { patterns: listPolicies() });
+    if (req.method === 'GET' && url.pathname === '/api/changelog') return send(res, 200, { entries: listChangelog(Number(url.searchParams.get('days')) || 30) });
     if (req.method === 'GET' && url.pathname === '/api/backups') return send(res, 200, listBackups());
     if (req.method === 'GET' && url.pathname === '/api/uploads/trusted') return send(res, 200, { trusted: uploadStore().trusted.map(k => ({ key: k, label: k.replace(HOME, '~') })) });
     if (req.method === 'GET' && url.pathname === '/api/log') return send(res, 200, { log: exists(LOG_FILE) ? fs.readFileSync(LOG_FILE, 'utf8').split('\n').filter(Boolean).reverse().slice(0, 200) : [] });
     const body = req.method === 'POST' ? await readBody(req) : {};
     if (url.pathname === '/api/revoke') return send(res, 200, revoke(body.id));
     if (url.pathname === '/api/gate/decide') return send(res, 200, gateDecide(body));
+    if (url.pathname === '/api/policies') {
+      const patterns = savePolicies(body.patterns);
+      changedFlag = true; flushEvents(); // a new rule may already match existing grants: let the app notify right away
+      return send(res, 200, { patterns });
+    }
     if (url.pathname === '/api/settings') {
       const cur = readJson(SETTINGS_FILE) || {};
       const next = { ...cur };
@@ -3710,7 +3781,8 @@ Usage: ai-access-auditor [options]
   --json             the same list as JSON (keys and tokens stay masked)
   --unused           only grants never used in the agents' session logs
   --fail-on <risk>   exit with code 1 if a grant not marked as reviewed is at
-                     this risk or higher: high, medium or low (for CI)
+                     this risk or higher: high, medium or low (for CI). A grant
+                     matching one of your Policies rules always fails, too.
   --version          show the version
   --help             show this help
 
@@ -3743,11 +3815,12 @@ function runCli(o) {
   let list = r.findings;
   if (o.unused) list = list.filter(f => f.usageSince !== undefined && !f.lastUsed);
   const order = { high: 0, medium: 1, low: 2 };
-  const failing = o.failOn ? list.filter(f => !f.reviewedAt && order[f.risk] <= order[o.failOn]) : [];
+  // a policy match fails CI regardless of risk: you said never to allow it
+  const failing = o.failOn ? list.filter(f => !f.reviewedAt && (f.policyMatch || order[f.risk] <= order[o.failOn])) : [];
   if (o.json) {
     console.log(JSON.stringify({ version: cliVersion() || null, os: r.os, scannedAt: new Date().toISOString(),
-      findings: list.map(({ id, agent, category, title, detail, risk, source, lastUsed, usageSince, reviewedAt, keys }) =>
-        ({ id, agent, category, title, detail, risk, source, lastUsed, usageSince, reviewedAt, keys })),
+      findings: list.map(({ id, agent, category, title, detail, risk, source, lastUsed, usageSince, reviewedAt, keys, policyMatch }) =>
+        ({ id, agent, category, title, detail, risk, source, lastUsed, usageSince, reviewedAt, keys, policyMatch: policyMatch || null })),
       ...(o.failOn ? { failOn: o.failOn, failing: failing.length } : {}) }, null, 2));
   } else {
     const color = process.stdout.isTTY && !process.env.NO_COLOR;
@@ -3760,7 +3833,7 @@ function runCli(o) {
       console.log(`\n${paint('1', agent)} (${fs.length})`);
       for (const f of fs.sort((a, b) => order[a.risk] - order[b.risk])) {
         const used = f.usageSince === undefined ? '' : f.lastUsed ? ` · last used ${day(f.lastUsed)}` : ` · ${paint('2', `never used since ${day(f.usageSince)}`)}`;
-        console.log(`  ${tag[f.risk] || f.risk}  ${f.title}  ${paint('2', `(${f.category}${f.reviewedAt ? ', reviewed' : ''})`)}${used}`);
+        console.log(`  ${tag[f.risk] || f.risk}  ${f.title}  ${paint('2', `(${f.category}${f.reviewedAt ? ', reviewed' : ''})`)}${used}${f.policyMatch ? `  ${paint('31;1', `POLICY: ${f.policyMatch}`)}` : ''}`);
         console.log(`          ${paint('2', f.detail)}`);
       }
     }
@@ -3813,4 +3886,4 @@ if (require.main === module) {
     if (process.env.PORT !== '0') console.log(`AI Access Auditor running at http://localhost:${server.address().port}/?token=${TOKEN}`); // the link opens the page; keep it to yourself
   });
 }
-module.exports = { scanAll, publicScan, exportReport, prepareUpdate, readyUpdate, _test: { saveFile, scanLeftovers, scanEditorExtensions, gateInstall, gateStatus, isOurHook, historyFiles, refreshHistory, scanHistory, startWindowsHelper, revoke, restore, listBackups, ssRecords, iniFields, listeningSockets, cmdTokens, exeBase, normCmd, agentKey, scanCredentialManager, netstat, dangerReason, ipOwner, expireSecretBackups, updateRetryDue, netError, latestRelease, deleteBackup, sentSessions, sentInText, emptySent, sentMask } };
+module.exports = { scanAll, publicScan, exportReport, prepareUpdate, readyUpdate, changes, listPolicies, savePolicies, listChangelog, _test: { saveFile, scanLeftovers, scanEditorExtensions, gateInstall, gateStatus, isOurHook, historyFiles, refreshHistory, scanHistory, startWindowsHelper, revoke, restore, listBackups, ssRecords, iniFields, listeningSockets, cmdTokens, exeBase, normCmd, agentKey, scanCredentialManager, netstat, dangerReason, ipOwner, expireSecretBackups, updateRetryDue, netError, latestRelease, deleteBackup, sentSessions, sentInText, emptySent, sentMask, policyRegex } };

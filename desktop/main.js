@@ -221,6 +221,7 @@ async function checkForChanges() {
   refreshGateStatus();
   setTrayIcon(c.new.length > 0, c.new.length);
   promptNewGrants(c.toNotify || []);
+  notifyPolicyViolations(c.toNotifyPolicy || []);
   notifyExpired(c.expired || []);
   if (c.update) notifyUpdate(c.update);
   updateInfo = await api('update');
@@ -388,6 +389,15 @@ function notifyExpired(grants) {
   n.on('click', () => openView('history'));
   n.show();
 }
+// grants matching one of your Policies rules: notified once per grant+rule, whether the grant is new or
+// has been sitting there since before you added the rule (see server.js changes())
+function notifyPolicyViolations(grants) {
+  if (!grants.length || !Notification.isSupported()) return;
+  const n = new Notification({ title: grants.length === 1 ? L('1 grant matches your policy') : L('%d grants match your policy', grants.length),
+    body: grants.slice(0, 4).map(g => `${g.agent}: ${g.title} (${g.policyMatch})`).join('\n'), icon: appIcon() });
+  n.on('click', () => openView('policies'));
+  n.show();
+}
 // one notification per new version: once it's downloaded and verified, clicking it installs it;
 // otherwise (a .deb install, or a download that failed its checks) clicking it opens the download page
 function notifyUpdate(u) {
@@ -468,6 +478,7 @@ function buildTrayMenu() {
     { label: L('Open AI Access Auditor'), click: showWindow },
     { label: L('Check Now'), click: checkForChanges },
     { label: L('Decisions…'), click: () => openView('decisions') },
+    { label: L('Policies…'), click: () => openView('policies') },
     { label: L('Setup…'), click: () => { showWindow(); runJS('window.openSetup && window.openSetup()'); } },
     { type: 'separator' },
     { label: L('Ask Before Claude Code Acts'), type: 'checkbox', checked: gateInstalled, click: toggleGate },

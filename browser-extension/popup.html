@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AI Access Auditor</title>
+<style>
+  :root{
+    --bg:#ffffff; --pane:#f6f6f4; --fg:#1d1d1f; --mut:#6e6e73; --faint:#a1a1a6; --line:rgba(0,0,0,.08);
+    --high:#d93b2b; --high-soft:rgba(217,59,43,.10);
+    --med:#c27a0e; --med-soft:rgba(232,154,30,.14);
+    --low:#2f8f4e; --low-soft:rgba(47,143,78,.11);
+    --accent:#3461ff;
+  }
+  @media (prefers-color-scheme: dark){
+    :root{
+      --bg:#1c1c1e; --pane:#232325; --fg:#f2f2f2; --mut:#a1a1a6; --faint:#6e6e73; --line:rgba(255,255,255,.08);
+      --high:#ff6b5b; --high-soft:rgba(255,107,91,.14);
+      --med:#f2b44c; --med-soft:rgba(242,180,76,.14);
+      --low:#5fcf83; --low-soft:rgba(95,207,131,.13);
+      --accent:#6f90ff;
+    }
+  }
+  *{box-sizing:border-box}
+  body{margin:0;width:380px;max-height:560px;overflow-y:auto;background:var(--bg);color:var(--fg);
+    font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+  header{padding:14px 16px 10px;display:flex;align-items:center;gap:10px;position:sticky;top:0;background:var(--bg);
+    border-bottom:1px solid var(--line);z-index:1}
+  header img{width:24px;height:24px;border-radius:6px}
+  header h1{font-size:14px;margin:0;font-weight:700}
+  header p{margin:1px 0 0;font-size:11px;color:var(--mut)}
+  .toggle{display:flex;align-items:center;gap:7px;padding:9px 16px;font-size:12px;color:var(--mut);border-bottom:1px solid var(--line)}
+  .list{padding:8px 10px}
+  .empty{padding:32px 16px;text-align:center;color:var(--mut);font-size:12.5px}
+  .empty b{display:block;color:var(--fg);font-size:13px;margin-bottom:4px}
+  .card{border:1px solid var(--line);border-radius:10px;padding:10px 11px;margin-bottom:8px}
+  .card.off{opacity:.55}
+  .row{display:flex;align-items:center;gap:9px}
+  .row img{width:22px;height:22px;border-radius:5px;flex:none;background:var(--pane)}
+  .name{font-weight:600;font-size:12.5px;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .badge{font-size:10.5px;font-weight:700;padding:2px 7px;border-radius:99px;white-space:nowrap}
+  .badge.high{background:var(--high-soft);color:var(--high)}
+  .badge.medium{background:var(--med-soft);color:var(--med)}
+  .badge.low{background:var(--low-soft);color:var(--low)}
+  .badge.off{background:var(--pane);color:var(--faint)}
+  .chips{display:flex;flex-wrap:wrap;gap:5px;margin:8px 0 0}
+  .chip{font-size:10.5px;background:var(--pane);color:var(--mut);padding:2px 7px;border-radius:6px;white-space:nowrap}
+  .chip.hot{color:var(--high)}
+  .acts{display:flex;gap:8px;margin-top:9px}
+  button, .link{font:inherit;font-size:11.5px;font-weight:600;border:0;background:none;color:var(--accent);
+    cursor:pointer;padding:0}
+  button.danger{color:var(--high)}
+  footer{padding:10px 16px 14px;font-size:10.5px;color:var(--faint);border-top:1px solid var(--line)}
+</style>
+</head>
+<body>
+  <header>
+    <img src="icons/icon32.png" alt="">
+    <div><h1>AI Access Auditor</h1><p>Browser extensions that act like AI agents</p></div>
+  </header>
+  <label class="toggle"><input type="checkbox" id="showAll"> Show every extension, not just AI-like ones</label>
+  <div class="list" id="list"><div class="empty">Scanning your extensions…</div></div>
+  <footer>Reads only your installed extensions' own public info (name, permissions). Nothing leaves your browser.</footer>
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,17 @@
+{
+  "manifest_version": 3,
+  "name": "AI Access Auditor for Browser",
+  "short_name": "AI Access Auditor",
+  "version": "0.1.0",
+  "description": "See which of your browser extensions act like AI agents, and what they can access: every site, your tabs, cookies, or more.",
+  "icons": { "16": "icons/icon16.png", "32": "icons/icon32.png", "48": "icons/icon48.png", "128": "icons/icon128.png" },
+  "action": {
+    "default_popup": "popup.html",
+    "default_icon": { "16": "icons/icon16.png", "32": "icons/icon32.png", "48": "icons/icon48.png", "128": "icons/icon128.png" },
+    "default_title": "AI Access Auditor"
+  },
+  "permissions": ["management", "storage"],
+  "browser_specific_settings": {
+    "gecko": { "id": "ai-access-auditor@dirmedmr-alt.github.io", "strict_min_version": "109.0" }
+  }
+}

@@ -309,6 +309,16 @@
   "انتهت %d صلاحيات وأُزيلت",
   "%d 项授权已过期并被移除"
  ],
+ "1 grant matches your policy": [
+  "1 accès correspond à votre politique",
+  "تطابق صلاحية واحدة سياستك",
+  "1 项授权匹配你的策略"
+ ],
+ "%d grants match your policy": [
+  "%d accès correspondent à votre politique",
+  "تطابق %d صلاحيات سياستك",
+  "%d 项授权匹配你的策略"
+ ],
  "Tool permission": [
   "Permission d’outil",
   "إذن أداة",
@@ -498,6 +508,11 @@
   "Décisions…",
   "القرارات…",
   "决定…"
+ ],
+ "Policies…": [
+  "Politiques…",
+  "السياسات…",
+  "策略…"
  ],
  "Setup…": [
   "Configuration…",

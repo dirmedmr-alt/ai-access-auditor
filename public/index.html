@@ -359,6 +359,7 @@ const P = {
   'Exposed secret': '<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3M15 8l2 2"/>',
   'Secret in history': '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/>',
   'Data sharing': '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"/>',
+  policies: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M9 12l2 2 4-4"/>',
 };
 const icon = (k, cls = '') => `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${P[k] || P.info}</svg>`;
 
@@ -456,6 +457,7 @@ function renderNav() {
     `<div class="navh">Agents</div>` +
     Object.entries(agents).sort((a, b) => b[1] - a[1]).map(([a, n]) => item('agent', a, avatar(a), n, a)).join('') +
     `<div class="navh">More</div>` +
+    item('policies', 'Policies', icon('policies'), (n => n ? '!' + n : '')(f.filter(x => x.policyMatch).length)) +
     item('decisions', 'Decisions', icon('hand'), '') +
     item('accounts', 'Online accounts', icon('accounts'), '') +
     item('history', 'History & undo', icon('history'), '');
@@ -472,6 +474,7 @@ function renderMain() {
   if (view === 'history') return renderHistory();
   if (view === 'sent') return renderSent();
   if (view === 'decisions') return renderDecisions();
+  if (view === 'policies') return renderPolicies();
   renderList();
 }
 
@@ -601,7 +604,7 @@ function row(f, ctx) {
     <span class="ck ${picked.has(f.id) ? 'on' : ''}" data-pick="${f.id}" title="Select"></span>
     <span class="ic ${f.risk}">${icon(f.category)}</span>
     <div style="min-width:0"><div class="ttl">${esc(f.title)}</div><div class="sub" title="${esc(f.detail)}">${esc(sub)}</div></div>
-    <div class="meta">${f.expiresAt ? `<span class="badge exp" title="Revoked automatically ${new Date(f.expiresAt).toLocaleString()}">⏱ ${timeLeft(f.expiresAt)}</span>` : ''}${f.isNew ? '<span class="badge new">New</span>' : ''}${f.usageSince !== undefined && !f.lastUsed ? `<span class="badge unused" title="${esc(lastUsedText(f))}">Unused</span>` : ''}${f.reviewedAt ? '<span class="badge ok">Reviewed</span>' : `<span class="badge ${f.risk}">${RISK_LABEL[f.risk]}</span>`}${icon('chev', 'chev')}</div>
+    <div class="meta">${f.policyMatch ? `<span class="badge high" title="${esc(`Matches your policy rule: ${f.policyMatch}`)}">Policy</span>` : ''}${f.expiresAt ? `<span class="badge exp" title="Revoked automatically ${new Date(f.expiresAt).toLocaleString()}">⏱ ${timeLeft(f.expiresAt)}</span>` : ''}${f.isNew ? '<span class="badge new">New</span>' : ''}${f.usageSince !== undefined && !f.lastUsed ? `<span class="badge unused" title="${esc(lastUsedText(f))}">Unused</span>` : ''}${f.reviewedAt ? '<span class="badge ok">Reviewed</span>' : `<span class="badge ${f.risk}">${RISK_LABEL[f.risk]}</span>`}${icon('chev', 'chev')}</div>
   </div>`;
 }
 
@@ -709,6 +712,38 @@ async function renderDecisions() {
   }).join('')}</div>`;
 }
 
+// ---------- Policies: patterns you never want to allow, like "Bash(*)" or "MCP server: *" ----------
+let policyList = null;
+async function renderPolicies() {
+  setHead('Policies', 'Flag grants you never want, like Bash(*) or an unapproved MCP server. Use * as a wildcard; matches ignore case.');
+  if (policyList === null) { $('#body').innerHTML = '<div class="empty">Loading…</div>'; policyList = (await api('policies')).patterns; if (view !== 'policies') return; }
+  const matches = data.findings.filter(f => f.policyMatch);
+  $('#body').innerHTML = `
+    <div class="card" style="padding:14px"><div style="display:flex;gap:8px">
+      <input id="polInput" placeholder="e.g. Bash(*)" dir="ltr" style="flex:1;min-width:0">
+      <button class="btn primary" data-poladd>Add rule</button>
+    </div></div>
+    ${policyList.length ? `<div class="sec"><h3>Rules</h3></div><div class="card nock">${policyList.map(p => `
+      <div class="item" style="grid-template-columns:32px 1fr auto"><span class="ic high">${icon('policies')}</span>
+        <div style="min-width:0"><div class="ttl" dir="ltr">${esc(p)}</div></div>
+        <div class="meta"><button class="btn" data-polrm="${esc(p)}">Remove</button></div></div>`).join('')}</div>` : ''}
+    <div class="sec"><h3>Matching grants${matches.length ? ` · ${matches.length}` : ''}</h3></div>
+    <div class="card nock">${matches.length ? matches.map(x => row(x, 'agent')).join('')
+      : `<div class="empty"><div class="big">✓</div>${policyList.length ? 'Nothing matches your rules right now.' : 'Add a rule above for anything you never want an agent to have.'}</div>`}</div>`;
+}
+async function addPolicy(raw) {
+  const p = raw.trim();
+  if (!p || policyList.includes(p)) return;
+  policyList = (await api('policies', { patterns: [...policyList, p] })).patterns;
+  toast(`Added policy rule: ${p}`, 3000);
+  await scan();
+}
+async function removePolicy(p) {
+  policyList = (await api('policies', { patterns: policyList.filter(x => x !== p) })).patterns;
+  toast(`Removed policy rule: ${p}`, 3000);
+  await scan();
+}
+
 // ---------- Sent to AI: what each session sent to the AI company, from the agent's own log ----------
 const kb = n => n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`;
 const sentOpen = new Set();
@@ -771,12 +806,19 @@ async function renderSent() {
     : '<div class="empty">No sessions of Claude Code, Codex CLI or Gemini CLI in the last 30 days.</div>'}`;
 }
 
+let changelogDays = 30;
 async function renderHistory() {
   setHead('History & undo', 'A backup is saved before every change. Restore one to put the access back. Backups that contain keys or logins are deleted after 7 days.');
   $('#body').innerHTML = '<div class="empty">Loading…</div>';
-  const [bks, lg] = await Promise.all([api('backups'), api('log')]);
+  const [bks, lg, cl] = await Promise.all([api('backups'), api('log'), api(`changelog?days=${changelogDays}`)]);
   if (view !== 'history') return;
+  const entries = cl.entries;
+  const changeRow = e => `<div class="item" style="grid-template-columns:32px 1fr auto"><span class="ic ${e.risk}">${icon(e.category)}</span>
+    <div style="min-width:0"><div class="ttl">${esc(e.title)}</div><div class="sub">${esc(e.agent)} · ${esc(e.category)}</div></div>
+    <div class="meta"><span class="badge ${e.kind === 'added' ? 'new' : 'ok'}">${e.kind === 'added' ? 'Added' : 'Removed'}</span><span class="sub" dir="ltr" title="${esc(new Date(e.at).toLocaleString())}">${esc(ago(e.at))}</span></div></div>`;
   $('#body').innerHTML = `
+    <div class="sec"><h3>What's changed</h3><div class="seg" id="clSeg">${[[7, '7d'], [30, '30d'], [90, '90d'], [36500, 'All time']].map(([d, l]) => `<button data-cldays="${d}" class="${changelogDays === d ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+    <div class="card nock">${entries.length ? entries.map(changeRow).join('') : `<div class="empty">No agent gained or lost access in this time.</div>`}</div>
     <div class="sec"><h3>Backups</h3></div>
     <div class="card nock">${bks.length ? bks.map(b => `<div class="item"><span class="ic low">${icon('history')}</span>
       <div style="min-width:0"><div class="ttl">${esc(b.original)}</div><div class="sub">${b.at ? new Date(b.at).toLocaleString() : ''}</div>
@@ -826,7 +868,7 @@ function renderInspector() {
 
 // ---------- events ----------
 document.addEventListener('click', async e => {
-  const t = e.target.closest('[data-gate-all],[data-delbk],[data-sent],[data-unused],[data-trust],[data-untrust],[data-dec],[data-pick],[data-pickall],[data-bulk],[data-exp],[data-openapp],[data-ackall],[data-view],[data-go],[data-id],[data-close],[data-revoke],[data-rev],[data-restore],#seg button,#rescan');
+  const t = e.target.closest('[data-gate-all],[data-delbk],[data-sent],[data-unused],[data-trust],[data-untrust],[data-dec],[data-pick],[data-pickall],[data-bulk],[data-exp],[data-openapp],[data-ackall],[data-view],[data-go],[data-id],[data-close],[data-revoke],[data-rev],[data-restore],[data-poladd],[data-polrm],[data-cldays],#seg button,#rescan');
   if (!t) return;
   if (t.id === 'rescan') return scan();
   if (t.dataset.gateAll !== undefined) { // one click for every agent's "Ask before" hook
@@ -899,6 +941,9 @@ document.addEventListener('click', async e => {
     try { toast((await api('restore', { name: t.dataset.restore })).message); await scan(); renderHistory(); }
     catch (err) { toast('Couldn\'t restore: ' + err.message); }
   }
+  if (t.dataset.poladd !== undefined) return addPolicy($('#polInput').value);
+  if (t.dataset.polrm) return removePolicy(t.dataset.polrm);
+  if (t.dataset.cldays) { changelogDays = Number(t.dataset.cldays); return renderHistory(); }
 });
 document.addEventListener('input', e => {
   if (e.target.id === 'q') { ui.q = e.target.value; renderMain(); }
@@ -922,9 +967,10 @@ document.addEventListener('input', e => {
     api('gate/install', { on }).then(r => { toast(r.message, 5000); scan(); }).catch(err => { toast(err.message); scan(); });
   }
 });
-document.addEventListener('keydown', e => {
+document.addEventListener('keydown', async e => {
   if (e.key === 'Escape' && selected) { selected = null; render(); }
   if ((e.metaKey || e.ctrlKey) && e.key === 'f' && view !== 'overview') { e.preventDefault(); $('#q')?.focus(); }
+  if (e.key === 'Enter' && e.target.id === 'polInput') await addPolicy(e.target.value);
 });
 $('#content').addEventListener('scroll', e => $('#head').classList.toggle('scrolled', e.target.scrollTop > 4));
 // ---------- appearance: System / Light / Dark ----------

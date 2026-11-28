@@ -11,11 +11,11 @@ import UserNotifications
 let CHECK_INTERVAL: TimeInterval = 60 // fallback; most changes arrive instantly through the event stream
 let LAUNCH_AGENT_ID = "local.ai-access-auditor"
 
-struct Grant: Decodable { let id, agent, title, category, risk, detail: String; let revocable: Bool? }
+struct Grant: Decodable { let id, agent, title, category, risk, detail: String; let revocable: Bool?; let policyMatch: String? }
 struct GateRequest: Decodable { let id, agent, tool, action, text, risk, cwd: String; let canAlways: Bool }
 struct Events: Decodable { let gate: [GateRequest]; let changed: Bool; let closed: [String] }
 struct GateStatus: Decodable { let installed: Bool }
-struct Changes: Decodable { let scannedAt: String; let total, openHigh: Int; let new, toNotify: [Grant]; let expired: [Grant]?; let update: NewVersion? }
+struct Changes: Decodable { let scannedAt: String; let total, openHigh: Int; let new, toNotify: [Grant]; let policyCount: Int?; let toNotifyPolicy: [Grant]?; let expired: [Grant]?; let update: NewVersion? }
 struct NewVersion: Decodable { let version, url: String; let ready: Bool? }
 struct UpdateInfo: Decodable { let enabled, available: Bool; let latest, url, ready: String? }
 
@@ -207,6 +207,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             self.setStatusIcon(alert: !c.new.isEmpty, count: c.new.count)
             NSApp.dockTile.badgeLabel = c.new.isEmpty ? nil : String(c.new.count)
             self.promptNewGrants(c.toNotify)
+            self.notifyPolicyViolations(c.toNotifyPolicy ?? [])
             self.notifyExpired(c.expired ?? [])
             if let u = c.update { self.notifyUpdate(u) }
             self.api("update") { data in self.updateInfo = data.flatMap { try? JSONDecoder().decode(UpdateInfo.self, from: $0) } }
@@ -378,6 +379,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         c.userInfo = ["view": "history"]
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "expired-\(Date().timeIntervalSince1970)", content: c, trigger: nil))
     }
+    /// Grants matching a Policies rule: notified once per grant+rule, whether the grant is new or has
+    /// been sitting there since before the rule was added (see server.js changes()).
+    func notifyPolicyViolations(_ grants: [Grant]) {
+        guard !grants.isEmpty else { return }
+        let c = UNMutableNotificationContent()
+        c.title = grants.count == 1 ? L("1 grant matches your policy") : L("%d grants match your policy", grants.count)
+        c.body = grants.prefix(4).map { "\($0.agent): \($0.title) (\($0.policyMatch ?? ""))" }.joined(separator: "\n")
+        c.userInfo = ["view": "policies"]
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "policy-\(Date().timeIntervalSince1970)", content: c, trigger: nil))
+    }
     func rank(_ r: String) -> Int { ["high": 0, "medium": 1, "low": 2][r] ?? 3 }
     /// One notification per new version: once it's downloaded and verified, clicking it installs it;
     /// if it couldn't be prepared, clicking it opens the download page
@@ -534,6 +545,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         addItem(menu, L("Open AI Access Auditor"), #selector(showWindow), "o")
         addItem(menu, L("Check Now"), #selector(checkForChanges), "r")
         addItem(menu, L("Decisions…"), #selector(menuOpenDecisions))
+        addItem(menu, L("Policies…"), #selector(menuOpenPolicies))
         addItem(menu, L("Setup…"), #selector(menuOpenSetup))
         menu.addItem(.separator())
         let gate = addItem(menu, L("Ask Before Claude Code Acts"), #selector(toggleGate))
@@ -555,6 +567,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     @objc func menuOpenFinding(_ sender: NSMenuItem) { if let id = sender.representedObject as? String { openFinding(id) } }
     @objc func menuOpenNew() { openView("new") }
     @objc func menuOpenDecisions() { openView("decisions") }
+    @objc func menuOpenPolicies() { openView("policies") }
     @objc func menuOpenSetup() { showWindow(); runJS("window.openSetup && window.openSetup()") }
     @objc func ackAll() {
         api("ack", method: "POST", body: [:]) { [weak self] _ in self?.checkForChanges() }

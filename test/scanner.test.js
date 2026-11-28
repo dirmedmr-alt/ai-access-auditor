@@ -202,6 +202,65 @@ test('editor extensions: one VS Code already removed is skipped; one its default
   assert.ok(list.some(([t, k]) => t === 'GitHub Copilot Chat' && k === 'none'));
 });
 
+test('policies: a saved pattern flags matching grants (by title or "category: title"), wildcards and all', () => {
+  const home = makeHome({
+    '.claude/settings.json': { permissions: { allow: ['Bash(*)', 'Read'] } },
+    '.claude.json': { mcpServers: { github: { command: 'npx', args: ['-y', '@modelcontextprotocol/server-github'] } } },
+  });
+  // before any rule exists, nothing is flagged
+  const before = inHome(home, `const f = m.scanAll().findings; return { bash: f.find(x => x.title === 'Bash(*)').policyMatch, mcp: f.find(x => x.category === 'MCP server').policyMatch }`);
+  assert.deepEqual(before, { bash: null, mcp: null });
+  inHome(home, `m.savePolicies(['Bash(*)', 'MCP server: *']); return null`);
+  const after = inHome(home, `const f = m.scanAll().findings; return { bash: f.find(x => x.title === 'Bash(*)').policyMatch, read: f.find(x => x.title === 'Read').policyMatch, mcp: f.find(x => x.category === 'MCP server').policyMatch }`);
+  assert.equal(after.bash, 'Bash(*)', 'matches the exact title');
+  assert.equal(after.read, null, 'Read does not match Bash(*)');
+  assert.equal(after.mcp, 'MCP server: *', 'a category-scoped wildcard catches every MCP server');
+  // saved patterns are capped, trimmed and deduplicated
+  inHome(home, `m.savePolicies(['  Foo  ', 'Foo', '', 42, ...Array.from({ length: 60 }, (_, i) => 'p' + i)]); return null`);
+  assert.equal(inHome(home, 'return m.listPolicies().length'), 50);
+  assert.ok(inHome(home, 'return m.listPolicies()').includes('Foo'));
+});
+
+test('policies: changes() notifies once per grant+pattern, even for a grant that already existed before the rule', () => {
+  const home = makeHome({ '.claude/settings.json': { permissions: { allow: ['Bash(*)'] } } });
+  const first = inHome(home, 'return m.changes().toNotifyPolicy');
+  assert.deepEqual(first, [], 'no rule yet, nothing to notify');
+  inHome(home, `m.savePolicies(['Bash(*)']); return null`);
+  const hit = inHome(home, 'return m.changes().toNotifyPolicy');
+  assert.equal(hit.length, 1);
+  assert.equal(hit[0].policyMatch, 'Bash(*)');
+  const again = inHome(home, 'return m.changes().toNotifyPolicy');
+  assert.deepEqual(again, [], 'already notified about this grant+pattern, not repeated');
+});
+
+test('changelog: records grants gained and lost since the last scan, filterable by days', () => {
+  const home = makeHome({ '.claude.json': { mcpServers: { a: { command: 'npx', args: ['a'] } } } });
+  const changelogFile = path.join(home, '.ai-access-audit', 'changelog.json');
+  // the very first scan only takes a baseline: nothing has "changed" yet
+  assert.deepEqual(inHome(home, 'm.scanAll(); return m.listChangelog(30)'), []);
+  // rescanning with nothing different still records nothing
+  assert.deepEqual(inHome(home, 'm.scanAll(); return m.listChangelog(30)'), []);
+  // a second MCP server appears
+  fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ mcpServers: { a: { command: 'npx', args: ['a'] }, b: { command: 'npx', args: ['b'] } } }));
+  const afterAdd = inHome(home, 'm.scanAll(); return m.listChangelog(30)');
+  assert.equal(afterAdd.length, 1);
+  assert.deepEqual([afterAdd[0].kind, afterAdd[0].title, afterAdd[0].agent, afterAdd[0].category], ['added', 'b', 'Claude Code', 'MCP server']);
+  // scanning again without further change doesn't duplicate the entry
+  assert.equal(inHome(home, 'm.scanAll(); return m.listChangelog(30).length'), 1);
+  // then it's removed
+  fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ mcpServers: { a: { command: 'npx', args: ['a'] } } }));
+  const afterRemove = inHome(home, 'm.scanAll(); return m.listChangelog(30)');
+  assert.equal(afterRemove.length, 2, 'both the earlier addition and the removal are kept');
+  assert.equal(afterRemove[0].kind, 'removed', 'most recent first');
+  assert.equal(afterRemove[0].title, 'b');
+  // a days filter excludes entries older than the window
+  const log = JSON.parse(fs.readFileSync(changelogFile, 'utf8'));
+  log[0].at = new Date(Date.now() - 40 * 86400e3).toISOString(); // backdate the "added" entry beyond a 30-day window
+  fs.writeFileSync(changelogFile, JSON.stringify(log));
+  assert.equal(inHome(home, 'return m.listChangelog(30).length'), 1, 'the backdated entry falls outside a 30-day window');
+  assert.equal(inHome(home, 'return m.listChangelog(9999).length'), 2, 'a wide window still finds it');
+});
+
 test('last used: each Claude Code permission is matched to its latest use in the session logs', () => {
   const line = (ts, name, input) => JSON.stringify({ type: 'assistant', timestamp: ts, message: { content: [{ type: 'tool_use', id: 'x', name, input }] } });
   const home = makeHome({
@@ -318,6 +377,35 @@ test('local server: refuses other sites, needs its token, sends a strict page po
   } finally { srv.kill(); }
 });
 
+test('policies API: save over HTTP, read them back, and see them reflected in a scan', async () => {
+  const home = makeHome({ '.claude/settings.json': { permissions: { allow: ['Bash(*)'] } } });
+  const env = { ...process.env, HOME: home, USERPROFILE: home, AUDIT_DEMO: '1', AUDIT_DATA_DIR: path.join(home, '.ai-access-audit'), PORT: '0' };
+  const srv = spawn(process.execPath, [path.join(ROOT, 'server.js')], { env });
+  try {
+    let token;
+    const port = await new Promise((ok, bad) => {
+      let buf = ''; const t = setTimeout(() => bad(new Error('server did not start')), 20000);
+      srv.stdout.on('data', d => { buf += d; token = (buf.match(/TOKEN ([a-f0-9]+)/) || [])[1]; const m = buf.match(/LISTENING (\d+)/); if (m) { clearTimeout(t); ok(Number(m[1])); } });
+    });
+    const http = require('node:http');
+    const call = (p, method, body) => new Promise(ok => {
+      const data = body ? JSON.stringify(body) : null;
+      const r = http.request({ host: '127.0.0.1', port, path: p, method, headers: { 'x-token': token, 'content-type': 'application/json' } }, res => {
+        let b = ''; res.on('data', d => b += d).on('end', () => ok({ code: res.statusCode, body: JSON.parse(b) }));
+      });
+      r.end(data || undefined);
+    });
+    assert.deepEqual((await call('/api/policies', 'GET')).body, { patterns: [] });
+    const saved = await call('/api/policies', 'POST', { patterns: ['Bash(*)', ''] });
+    assert.deepEqual(saved.body, { patterns: ['Bash(*)'] });
+    assert.deepEqual((await call('/api/policies', 'GET')).body, { patterns: ['Bash(*)'] });
+    const scan = await call('/api/scan', 'GET');
+    assert.equal(scan.body.findings.find(f => f.title === 'Bash(*)').policyMatch, 'Bash(*)');
+    // that first scan only took a changelog baseline: nothing has "changed" yet
+    assert.deepEqual((await call('/api/changelog?days=30', 'GET')).body, { entries: [] });
+  } finally { srv.kill(); }
+});
+
 // ---------- second security review (November 14, 2026) ----------
 test('saving a file never writes through a link planted next to it', { skip: WIN }, () => {
   const home = makeHome({ '.claude/settings.json': { global: 'original' }, 'proj/.claude/settings.json': { permissions: { allow: ['Bash(*)'] } } });
@@ -366,6 +454,30 @@ test('every app text and pattern has Chinese, and native strings are up to date'
   require('node:vm').runInNewContext(fs.readFileSync(path.join(ROOT, 'public', 'i18n.js'), 'utf8'), ctx);
   assert.deepEqual(warns, []);
   execFileSync(process.execPath, [path.join(ROOT, 'desktop', 'gen-strings.js'), '--check'], { stdio: 'pipe' });
+});
+
+test('browser extension: flags AI-agent-like extensions by name or by broad reach, and scores their risk', () => {
+  const elStub = () => ({ addEventListener() {}, checked: false, closest() { return null; }, dataset: {} });
+  const ctx = {
+    document: { getElementById: () => elStub() },
+    chrome: { runtime: { id: 'self' }, storage: { local: { get: async () => ({}), set: async () => {} } }, management: { getAll: async () => [] }, tabs: { create: async () => {} } },
+  };
+  ctx.window = ctx;
+  require('node:vm').runInNewContext(fs.readFileSync(path.join(ROOT, 'browser-extension', 'popup.js'), 'utf8'), ctx);
+  const broadHot = { name: 'Totally Not AI', hostPermissions: ['<all_urls>'], permissions: ['tabs', 'cookies'] };
+  const broadOnly = { name: 'Harmless Theme', hostPermissions: ['<all_urls>'], permissions: [] };
+  const namedMinimal = { name: 'ChatGPT Companion', description: '', hostPermissions: [], permissions: [] };
+  const narrow = { name: 'Simple Dark Theme', hostPermissions: ['https://example.com/*'], permissions: ['storage'] };
+  assert.equal(ctx.riskOf(broadHot), 'high');
+  assert.equal(ctx.riskOf(broadOnly), 'medium');
+  assert.equal(ctx.riskOf(narrow), 'low');
+  // AI-named extensions are flagged regardless of permissions; unnamed ones only if they act broad + reach far
+  assert.equal(ctx.looksLikeAgent(namedMinimal), true, 'matches by name alone');
+  assert.equal(ctx.looksLikeAgent(broadHot), true, 'not AI-named, but broad host reach plus 2+ sensitive permissions still counts');
+  assert.equal(ctx.looksLikeAgent(broadOnly), false, 'broad reach alone, no sensitive permissions: not flagged');
+  assert.equal(ctx.looksLikeAgent(narrow), false);
+  assert.equal(ctx.isBroadHost(['<all_urls>']), true);
+  assert.equal(ctx.isBroadHost(['https://example.com/*']), false);
 });
 
 test('data uploads name the owner of known addresses', () => {

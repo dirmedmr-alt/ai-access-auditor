@@ -116,6 +116,8 @@ enum I18n {
         "Open AI Access Auditor to review them.": ["Ouvrez AI Access Auditor pour les vérifier.", "افتح AI Access Auditor لمراجعتها."],
         "Access expired and was removed": ["Un accès a expiré et a été retiré", "انتهت صلاحية وصول وأُزيلت"],
         "%d grants expired and were removed": ["%d accès ont expiré et ont été retirés", "انتهت %d صلاحيات وأُزيلت"],
+        "1 grant matches your policy": ["1 accès correspond à votre politique", "تطابق صلاحية واحدة سياستك"],
+        "%d grants match your policy": ["%d accès correspondent à votre politique", "تطابق %d صلاحيات سياستك"],
 
         // types of access (same words as in the app window)
         "Tool permission": ["Permission d’outil", "إذن أداة"],
@@ -158,6 +160,7 @@ enum I18n {
         "Open AI Access Auditor": ["Ouvrir AI Access Auditor", "فتح AI Access Auditor"],
         "Check Now": ["Vérifier maintenant", "تحقق الآن"],
         "Decisions…": ["Décisions…", "القرارات…"],
+        "Policies…": ["Politiques…", "السياسات…"],
         "Setup…": ["Configuration…", "الإعداد…"],
         "Ask Before Claude Code Acts": ["Demander avant que Claude Code agisse", "اسأل قبل أن يتصرف Claude Code"],
         "Open at Login": ["Ouvrir à la connexion", "الفتح عند تسجيل الدخول"],
@@ -232,6 +235,8 @@ enum I18n {
         "Open AI Access Auditor to review them.": "打开 AI Access Auditor 进行审核。",
         "Access expired and was removed": "权限已过期并被移除",
         "%d grants expired and were removed": "%d 项授权已过期并被移除",
+        "1 grant matches your policy": "1 项授权匹配你的策略",
+        "%d grants match your policy": "%d 项授权匹配你的策略",
         "Tool permission": "工具权限",
         "Folder access": "文件夹访问",
         "Trusted folder": "受信任的文件夹",
@@ -270,6 +275,7 @@ enum I18n {
         "Open AI Access Auditor": "打开 AI Access Auditor",
         "Check Now": "立即检查",
         "Decisions…": "决定…",
+        "Policies…": "策略…",
         "Setup…": "设置…",
         "Ask Before Claude Code Acts": "在 Claude Code 行动前先询问",
         "Open at Login": "登录时打开",

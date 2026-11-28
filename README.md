@@ -37,6 +37,7 @@ finds all of it, explains each item in one line, and lets you remove it with one
 - **Takes access back:** revoke one grant or many at once, now or after a time limit. Every change is backed up first and can be undone.
 - **Watches for changes:** a popup the moment an agent gains new access. Keep it, keep it for a while, or remove it.
 - **Asks before agents act:** an optional popup before Claude Code, Codex or Gemini CLI runs a tool, through their own hook systems.
+- **Flags what you never want:** write a rule like `Bash(*)` or `MCP server: *` under Policies, and every grant that matches it — new or already there — is flagged and, on the command line, fails `--fail-on` regardless of risk level.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview-dark.png">
@@ -60,6 +61,13 @@ npx github:dirmedmr-alt/ai-access-auditor --fail-on high  # exit code 1 if a hig
 ```
 
 Or from a copy of this repository: `node server.js --scan`. Run `--help` for every option.
+
+## Browser extension
+
+A separate companion, [browser-extension/](browser-extension/), for access that lives in the browser instead
+of on disk: it flags your other installed extensions that look like AI agents (by name or by having broad
+access plus the ability to read your tabs, cookies, or network traffic), and lets you turn them off. Not yet
+published to a web store; load it unpacked from `chrome://extensions` — see its README for details.
 
 ## Updates
 
