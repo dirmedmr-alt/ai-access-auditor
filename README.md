@@ -11,6 +11,16 @@ Claude Code, Codex, Gemini CLI, Cursor, OpenCode and other agents collect permis
 commands, MCP servers with tokens, trusted folders, saved logins, API keys left in their logs. AI Access Auditor
 finds all of it, explains each item in one line, and lets you remove it with one click, with undo.
 
+The kind of thing it turns up: a `Bash(*)` rule you approved once and forgot, an MCP server holding your GitHub
+token, a home folder marked as trusted, an agent left running with `--dangerously-skip-permissions`, an API key
+pasted into a session months ago and still sitting in the agent's logs.
+
+**Try it in 30 seconds**, with nothing installed (needs [Node.js](https://nodejs.org) 18+):
+
+```sh
+npx github:dirmedmr-alt/ai-access-auditor --scan
+```
+
 <img src="docs/images/demo.gif" alt="Demo: open the riskiest grant, revoke it, then undo it from History" width="820">
 
 <sub>Demo with invented data: revoke a risky permission, then undo it from History.</sub>
@@ -37,6 +47,7 @@ finds all of it, explains each item in one line, and lets you remove it with one
 - **Takes access back:** revoke one grant or many at once, now or after a time limit. Every change is backed up first and can be undone.
 - **Watches for changes:** a popup the moment an agent gains new access. Keep it, keep it for a while, or remove it.
 - **Asks before agents act:** an optional popup before Claude Code, Codex or Gemini CLI runs a tool, through their own hook systems.
+- **Shows what changed:** a "What's changed" timeline of every grant gained or lost, over the last 7, 30 or 90 days or all time.
 - **Flags what you never want:** write a rule like `Bash(*)` or `MCP server: *` under Policies, and every grant that matches it — new or already there — is flagged and, on the command line, fails `--fail-on` regardless of risk level.
 
 <picture>
@@ -82,6 +93,14 @@ per-session token, and masks secrets in its output.
 ## Security
 
 Read the security reviews: [the first](docs/security-review.md), and [the second](docs/security-review-2.md), from issues reported by Mohamed Lemine. To report a problem privately, see [SECURITY.md](SECURITY.md).
+
+## Feedback
+
+- **An agent or setting it misses?** [Tell us which one](https://github.com/dirmedmr-alt/ai-access-auditor/issues/new?template=missing_agent.yml), and where it keeps its permissions if you know.
+- **Something wrong?** [Report a bug](https://github.com/dirmedmr-alt/ai-access-auditor/issues/new?template=bug_report.yml).
+- **For a team?** A central dashboard, company-wide policies and deployment through device management are being planned. [Ask for early access](https://github.com/dirmedmr-alt/ai-access-auditor/issues/new?template=teams.yml).
+
+If it found something you didn't know about, a ⭐ helps other developers find it too.
 
 ## Full details
 
