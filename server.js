@@ -2391,6 +2391,16 @@ function ipOwner(ip) {
   const hit = IP_OWNERS.find(([net, bits]) => Math.floor(n(ip) / 2 ** (32 - bits)) === Math.floor(n(net) / 2 ** (32 - bits)));
   return hit ? hit[2] : null;
 }
+// Is this file inside the app's own data folder (its login cookies, for example)? Looks at the first two folders
+// under the usual per-user data locations, so "Brave Browser" matches BraveSoftware/Brave-Browser and "Slack" matches Slack/.
+function inOwnData(file, app) {
+  const norm = x => String(x).toLowerCase().replace(/[^a-z0-9]/g, '');
+  const a = norm(app);
+  const m = String(file).replace(/\\/g, '/').match(/\/(?:application support|appdata\/roaming|appdata\/local|\.config)\/([^/]+)(?:\/([^/]+))?/i);
+  if (a.length < 3 || !m) return false;
+  const first = norm(m[1]);
+  return norm(m[1] + (m[2] || '')).includes(a) || (first.length >= 4 && a.includes(first));
+}
 function scanUploads() {
   const out = [];
   if (DEMO) return out;
@@ -2398,8 +2408,9 @@ function scanUploads() {
   for (const ev of events) {
     if (Date.now() - Date.parse(ev.firstAt) > 24 * 3600e3) continue;
     // an app's own data folder (its login cookies, for example) isn't someone else's secret
-    const app = ev.own ? ev.name.replace(/ Desktop$/, '').toLowerCase() : null;
-    const ownData = f => !!app && ['/application support/', '/appdata/roaming/', '/.config/'].some(d => f.replace(/\\/g, '/').toLowerCase().includes(`${d}${app}/`));
+    // (unless an AI agent started it: then a file it holds in someone's folder still counts)
+    const app = ev.by && !ev.own ? null : ev.name.replace(/ Desktop$/, '');
+    const ownData = f => !!app && inOwnData(f, app);
     const sensitive = ev.files.filter(f => SENSITIVE_RE.test(f) && !ownData(f));
     const port = ev.port === '443' ? '443, secure web' : ev.port === '80' ? '80, plain web' : ev.port === '22' ? '22, SSH' : ev.port;
     const owner = ipOwner(ev.ip);
@@ -2410,7 +2421,7 @@ function scanUploads() {
         + (ev.port === '80' ? ' · Not encrypted' : ' · Encrypted: where it went and how much can be seen, not what was inside')
         + `${ev.by ? ` · Started by ${ev.by}` : ''}`
         + `${ev.files.length ? ` · Files it has open: ${ev.files.map(f => f.replace(HOME, '~')).join(', ')}` : ''}`
-        + `${ev.own && ev.files.some(ownData) ? ` · The files in its own folder are ${ev.name}'s own data, such as its login cookies` : ''}`
+        + `${ev.files.some(ownData) ? ` · The files in its own folder are ${ev.name}'s own data, such as its login cookies` : ''}`
         + ` · Process ${ev.pid}: ${ev.cmd.replace(HOME, '~').slice(0, 160)}`,
       risk: (ev.by && !ev.own) || sensitive.length ? 'high' : 'medium', source: `upload ${ev.key} -> ${ev.ip}`,
       ...(PRIVACY[owner] ? { privacy: PRIVACY[owner] } : {}),
@@ -3886,4 +3897,4 @@ if (require.main === module) {
     if (process.env.PORT !== '0') console.log(`AI Access Auditor running at http://localhost:${server.address().port}/?token=${TOKEN}`); // the link opens the page; keep it to yourself
   });
 }
-module.exports = { scanAll, publicScan, exportReport, prepareUpdate, readyUpdate, changes, listPolicies, savePolicies, listChangelog, _test: { saveFile, scanLeftovers, scanEditorExtensions, gateInstall, gateStatus, isOurHook, historyFiles, refreshHistory, scanHistory, startWindowsHelper, revoke, restore, listBackups, ssRecords, iniFields, listeningSockets, cmdTokens, exeBase, normCmd, agentKey, scanCredentialManager, netstat, dangerReason, ipOwner, expireSecretBackups, updateRetryDue, netError, latestRelease, deleteBackup, sentSessions, sentInText, emptySent, sentMask, policyRegex } };
+module.exports = { scanAll, publicScan, exportReport, prepareUpdate, readyUpdate, changes, listPolicies, savePolicies, listChangelog, _test: { saveFile, scanLeftovers, scanEditorExtensions, gateInstall, gateStatus, isOurHook, historyFiles, refreshHistory, scanHistory, startWindowsHelper, revoke, restore, listBackups, ssRecords, iniFields, listeningSockets, cmdTokens, exeBase, normCmd, agentKey, scanCredentialManager, netstat, dangerReason, ipOwner, expireSecretBackups, updateRetryDue, netError, latestRelease, deleteBackup, sentSessions, sentInText, emptySent, sentMask, policyRegex, inOwnData, scanUploads } };
