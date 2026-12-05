@@ -486,6 +486,31 @@ test('data uploads name the owner of known addresses', () => {
   assert.deepEqual(JSON.parse(out.trim().split('\n').pop()), ['Anthropic', 'Anthropic', null, null, null]);
 });
 
+test('data uploads: an app holding its own cookies is not high risk, but a stranger\'s secrets still are', () => {
+  const home = makeHome();
+  const out = inHome(home, `const t = m._test, H = ${JSON.stringify(home)};
+    const own = [
+      ['/Users/x/Library/Application Support/BraveSoftware/Brave-Browser/Default/Cookies', 'Brave Browser'],
+      ['/Users/x/Library/Application Support/Google/Chrome/Default/Login Data', 'Google Chrome'],
+      ['C:\\\\Users\\\\x\\\\AppData\\\\Roaming\\\\Slack\\\\Cookies', 'Slack'],
+    ].map(([f, a]) => t.inOwnData(f, a));
+    const other = [
+      ['/Users/x/Library/Application Support/BraveSoftware/Brave-Browser/Default/Cookies', 'Zoom'],
+      ['/Users/x/.ssh/id_rsa', 'Brave Browser'],
+      ['/Users/x/.config/gh/hosts.yml', 'node (x.js)'],
+    ].map(([f, a]) => t.inOwnData(f, a));
+    const now = new Date().toISOString();
+    const ev = (name, by, files) => ({ key: '/Applications/' + name + '.app', ip: '172.217.22.175', port: '443', pid: 1, cmd: '/Applications/' + name + '.app/x', name, by, bytes: 3e8, firstAt: now, files });
+    require('fs').writeFileSync(H + '/.ai-access-audit/uploads.json', JSON.stringify({ events: [
+      ev('Brave Browser', null, ['/Users/x/Library/Application Support/BraveSoftware/Brave-Browser/Default/Cookies']),
+      ev('Some Tool', null, ['/Users/x/.ssh/id_rsa']),
+    ], trusted: [] }));
+    return { own, other, risks: t.scanUploads().map(f => [f.title.split(' is ')[0], f.risk]) };`, { AUDIT_DEMO: '' });
+  assert.deepEqual(out.own, [true, true, true]);
+  assert.deepEqual(out.other, [false, false, false]);
+  assert.deepEqual(out.risks, [['Brave Browser', 'medium'], ['Some Tool', 'high']]);
+});
+
 test('Sent to AI: adds up what each agent sent, from Claude Code, Codex and Gemini logs, with keys masked', () => {
   const script = `const t = require(${JSON.stringify(path.join(ROOT, 'server.js'))})._test, J = x => JSON.stringify(x);
     const ts = '2026-11-15T10:00:00Z';
