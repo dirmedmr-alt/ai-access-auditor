@@ -433,6 +433,7 @@ test('managed policy: an organization file flags grants, cannot be removed by th
   assert.equal(run(['--fail-on', 'high']).code, 1, 'organization rule still fails after review');
   fs.rmSync(managedFile);
   assert.equal(run(['--fail-on', 'high']).code, 0, 'with no organization rule, the reviewed grant no longer fails');
+});
 
 test('reports from the command line: CSV keeps formulas as text, HTML shows policy matches, neither leaks the home folder', () => {
   const home = makeHome({ '.claude/settings.json': { permissions: { allow: ['Bash(*)', '=HYPERLINK("http://x")', 'Read, "quoted"'] } },
