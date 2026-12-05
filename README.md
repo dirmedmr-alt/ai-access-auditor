@@ -69,6 +69,8 @@ npx github:dirmedmr-alt/ai-access-auditor --scan          # every grant, grouped
 npx github:dirmedmr-alt/ai-access-auditor --unused        # only grants never used
 npx github:dirmedmr-alt/ai-access-auditor --json          # as JSON, keys and tokens masked
 npx github:dirmedmr-alt/ai-access-auditor --fail-on high  # exit code 1 if a high-risk grant isn't marked as reviewed
+npx github:dirmedmr-alt/ai-access-auditor --csv > grants.csv     # for a spreadsheet or a ticket
+npx github:dirmedmr-alt/ai-access-auditor --html > report.html  # the full report page, to attach to a security review
 ```
 
 Or from a copy of this repository: `node server.js --scan`. Run `--help` for every option.

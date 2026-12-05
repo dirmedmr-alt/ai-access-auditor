@@ -433,6 +433,25 @@ test('managed policy: an organization file flags grants, cannot be removed by th
   assert.equal(run(['--fail-on', 'high']).code, 1, 'organization rule still fails after review');
   fs.rmSync(managedFile);
   assert.equal(run(['--fail-on', 'high']).code, 0, 'with no organization rule, the reviewed grant no longer fails');
+
+test('reports from the command line: CSV keeps formulas as text, HTML shows policy matches, neither leaks the home folder', () => {
+  const home = makeHome({ '.claude/settings.json': { permissions: { allow: ['Bash(*)', '=HYPERLINK("http://x")', 'Read, "quoted"'] } },
+    '.ai-access-audit/policies.json': ['Bash(*)'] });
+  const env = { ...process.env, HOME: home, USERPROFILE: home, AUDIT_DEMO: '1', AUDIT_DATA_DIR: path.join(home, '.ai-access-audit'), AUDIT_MANAGED_POLICY: path.join(home, 'none.json'), NO_COLOR: '1' };
+  const run = args => execFileSync(process.execPath, [path.join(ROOT, 'server.js'), ...args], { env, encoding: 'utf8', timeout: 60000 });
+  const csv = run(['--csv']);
+  const lines = csv.trim().split('\n');
+  assert.equal(lines[0], 'agent,category,risk,grant,detail,source,last_used,never_used,reviewed,policy_rule,policy_set_by_organization');
+  assert.ok(lines.some(l => /^Claude Code,[^,]+,high,Bash\(\*\),.*,Bash\(\*\),$/.test(l)), 'the Bash(*) row carries its policy rule');
+  assert.ok(csv.includes(`'=HYPERLINK`), 'a cell that starts with = is kept as text');
+  assert.ok(!/(^|,)=HYPERLINK/m.test(csv), 'no cell starts with a formula');
+  assert.ok(csv.includes('"Read, ""quoted"""'), 'commas and quotes are escaped');
+  assert.ok(!csv.includes(home), 'no home folder path in the CSV');
+  const html = run(['--html']);
+  assert.match(html, /^<!doctype html>/);
+  assert.match(html, /class="pol">Policy: Bash\(\*\)/);
+  assert.ok(!html.includes(home), 'no home folder path in the report');
+  assert.match(run(['--help']), /--csv[\s\S]*--html/);
 });
 
 // ---------- second security review (November 14, 2026) ----------
