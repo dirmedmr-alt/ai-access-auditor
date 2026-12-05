@@ -379,7 +379,7 @@ test('local server: refuses other sites, needs its token, sends a strict page po
 
 test('policies API: save over HTTP, read them back, and see them reflected in a scan', async () => {
   const home = makeHome({ '.claude/settings.json': { permissions: { allow: ['Bash(*)'] } } });
-  const env = { ...process.env, HOME: home, USERPROFILE: home, AUDIT_DEMO: '1', AUDIT_DATA_DIR: path.join(home, '.ai-access-audit'), PORT: '0' };
+  const env = { ...process.env, HOME: home, USERPROFILE: home, AUDIT_DEMO: '1', AUDIT_DATA_DIR: path.join(home, '.ai-access-audit'), AUDIT_MANAGED_POLICY: path.join(home, 'none.json'), PORT: '0' };
   const srv = spawn(process.execPath, [path.join(ROOT, 'server.js')], { env });
   try {
     let token;
@@ -395,15 +395,44 @@ test('policies API: save over HTTP, read them back, and see them reflected in a 
       });
       r.end(data || undefined);
     });
-    assert.deepEqual((await call('/api/policies', 'GET')).body, { patterns: [] });
+    const none = { organization: '', rules: [] };
+    assert.deepEqual((await call('/api/policies', 'GET')).body, { patterns: [], managed: none });
     const saved = await call('/api/policies', 'POST', { patterns: ['Bash(*)', ''] });
     assert.deepEqual(saved.body, { patterns: ['Bash(*)'] });
-    assert.deepEqual((await call('/api/policies', 'GET')).body, { patterns: ['Bash(*)'] });
+    assert.deepEqual((await call('/api/policies', 'GET')).body, { patterns: ['Bash(*)'], managed: none });
     const scan = await call('/api/scan', 'GET');
     assert.equal(scan.body.findings.find(f => f.title === 'Bash(*)').policyMatch, 'Bash(*)');
     // that first scan only took a changelog baseline: nothing has "changed" yet
     assert.deepEqual((await call('/api/changelog?days=30', 'GET')).body, { entries: [] });
   } finally { srv.kill(); }
+});
+
+test('managed policy: an organization file flags grants, cannot be removed by the user, and still fails CI after review', () => {
+  const home = makeHome({ '.claude/settings.json': { permissions: { allow: ['Bash(*)', 'Read'] } },
+    'managed/policy.json': { organization: 'Acme', rules: ['Bash(*)', '', 7, 'Bash(*)'] } });
+  const managedFile = path.join(home, 'managed', 'policy.json');
+  const env = { ...process.env, HOME: home, USERPROFILE: home, AUDIT_DEMO: '1', AUDIT_DATA_DIR: path.join(home, '.ai-access-audit'), AUDIT_MANAGED_POLICY: managedFile, NO_COLOR: '1' };
+  const run = args => { try { return { code: 0, out: execFileSync(process.execPath, [path.join(ROOT, 'server.js'), ...args], { env, encoding: 'utf8', timeout: 60000 }) }; }
+    catch (e) { return { code: e.status, out: String(e.stdout) + String(e.stderr) }; } };
+  // rules are cleaned up, and a plain list works too
+  assert.deepEqual(inHome(home, 'return m._test.managedPolicies()', { AUDIT_MANAGED_POLICY: managedFile }), { organization: 'Acme', rules: ['Bash(*)'] });
+  fs.writeFileSync(path.join(home, 'list.json'), JSON.stringify(['MCP server: *']));
+  assert.deepEqual(inHome(home, 'return m._test.managedPolicies()', { AUDIT_MANAGED_POLICY: path.join(home, 'list.json') }), { organization: '', rules: ['MCP server: *'] });
+  fs.writeFileSync(path.join(home, 'broken.json'), '{ nope');
+  assert.deepEqual(inHome(home, 'return m._test.managedPolicies()', { AUDIT_MANAGED_POLICY: path.join(home, 'broken.json') }), { organization: '', rules: [] });
+  // a scan flags the grant as matching a managed rule; the user's own saved rules can't take it away
+  const flagged = () => JSON.parse(run(['--json']).out).findings.find(f => f.title === 'Bash(*)');
+  assert.equal(flagged().policyMatch, 'Bash(*)');
+  assert.equal(flagged().policyManaged, true);
+  inHome(home, 'return m.savePolicies([])', { AUDIT_MANAGED_POLICY: managedFile });
+  assert.equal(flagged().policyManaged, true, 'removing the user rules does not remove the organization rule');
+  // marking it reviewed hides a normal grant from --fail-on, but not one that matches an organization rule
+  const f = flagged();
+  fs.writeFileSync(path.join(home, '.ai-access-audit', 'reviews.json'), JSON.stringify({ [f.id]: new Date().toISOString() }));
+  assert.equal(flagged().reviewedAt !== null, true);
+  assert.equal(run(['--fail-on', 'high']).code, 1, 'organization rule still fails after review');
+  fs.rmSync(managedFile);
+  assert.equal(run(['--fail-on', 'high']).code, 0, 'with no organization rule, the reviewed grant no longer fails');
 });
 
 // ---------- second security review (November 14, 2026) ----------

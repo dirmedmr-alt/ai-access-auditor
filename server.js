@@ -2519,6 +2519,20 @@ function listPolicies() {
   const v = readJson(POLICIES_FILE);
   return Array.isArray(v) ? v.filter(p => typeof p === 'string' && p.trim()).map(p => p.trim().slice(0, 200)).slice(0, 50) : [];
 }
+// Rules an organization sets for every computer, in a file only an administrator can write (the app only reads it):
+//   Mac:     /Library/Application Support/AI Access Auditor/policy.json
+//   Windows: %ProgramData%\AI Access Auditor\policy.json
+//   Linux:   /etc/ai-access-auditor/policy.json
+// Contents: { "organization": "Acme", "rules": ["Bash(*)", "MCP server: *"] }  (a plain list of rules also works).
+// These rules are shown with the user's own, can't be removed in the app, and fail --fail-on like any rule.
+const MANAGED_POLICY_FILE = process.env.AUDIT_MANAGED_POLICY || (MAC ? '/Library/Application Support/AI Access Auditor/policy.json'
+  : WIN ? path.join(process.env.ProgramData || 'C:\\ProgramData', 'AI Access Auditor', 'policy.json') : '/etc/ai-access-auditor/policy.json');
+function managedPolicies() {
+  const v = readJson(MANAGED_POLICY_FILE);
+  const rules = Array.isArray(v) ? v : v && Array.isArray(v.rules) ? v.rules : [];
+  const org = v && !Array.isArray(v) && typeof v.organization === 'string' ? v.organization.trim().slice(0, 80) : '';
+  return { organization: org, rules: [...new Set(rules.filter(p => typeof p === 'string' && p.trim()).map(p => p.trim().slice(0, 200)))].slice(0, 100) };
+}
 function savePolicies(patterns) {
   const list = [...new Set((Array.isArray(patterns) ? patterns : []).filter(p => typeof p === 'string' && p.trim()).map(p => p.trim().slice(0, 200)))].slice(0, 50);
   saveFile(POLICIES_FILE, JSON.stringify(list, null, 2));
@@ -2603,11 +2617,12 @@ function scanAll() {
   }
   const knownSet = new Set(known);
   list.forEach(f => { f.isNew = !knownSet.has(f.id) && !f.reviewedAt; });
-  const patterns = listPolicies();
+  const managed = managedPolicies().rules;
+  const patterns = [...managed, ...listPolicies().filter(p => !managed.includes(p))];
   if (patterns.length) {
     const regs = patterns.map(p => ({ p, re: policyRegex(p) }));
-    list.forEach(f => { f.policyMatch = policyMatch(f, regs); });
-  } else list.forEach(f => { f.policyMatch = null; });
+    list.forEach(f => { f.policyMatch = policyMatch(f, regs); f.policyManaged = !!f.policyMatch && managed.includes(f.policyMatch); });
+  } else list.forEach(f => { f.policyMatch = null; f.policyManaged = false; });
   recordChangeLog(list);
   return { scannedAt: new Date().toISOString(), findings: list, tcc: tcc.status, manual: MANUAL_CHECKS };
 }
@@ -3729,7 +3744,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/api/decisions') return send(res, 200, listDecisions());
     if (req.method === 'GET' && url.pathname === '/api/gate/status') return send(res, 200, gateStatus());
     if (req.method === 'GET' && url.pathname === '/api/changes') return send(res, 200, changes());
-    if (req.method === 'GET' && url.pathname === '/api/policies') return send(res, 200, { patterns: listPolicies() });
+    if (req.method === 'GET' && url.pathname === '/api/policies') return send(res, 200, { patterns: listPolicies(), managed: managedPolicies() });
     if (req.method === 'GET' && url.pathname === '/api/changelog') return send(res, 200, { entries: listChangelog(Number(url.searchParams.get('days')) || 30) });
     if (req.method === 'GET' && url.pathname === '/api/backups') return send(res, 200, listBackups());
     if (req.method === 'GET' && url.pathname === '/api/uploads/trusted') return send(res, 200, { trusted: uploadStore().trusted.map(k => ({ key: k, label: k.replace(HOME, '~') })) });
@@ -3827,11 +3842,12 @@ function runCli(o) {
   if (o.unused) list = list.filter(f => f.usageSince !== undefined && !f.lastUsed);
   const order = { high: 0, medium: 1, low: 2 };
   // a policy match fails CI regardless of risk: you said never to allow it
-  const failing = o.failOn ? list.filter(f => !f.reviewedAt && (f.policyMatch || order[f.risk] <= order[o.failOn])) : [];
+  // (a rule your organization set still fails after you mark the grant as reviewed)
+  const failing = o.failOn ? list.filter(f => f.policyManaged || (!f.reviewedAt && (f.policyMatch || order[f.risk] <= order[o.failOn]))) : [];
   if (o.json) {
     console.log(JSON.stringify({ version: cliVersion() || null, os: r.os, scannedAt: new Date().toISOString(),
-      findings: list.map(({ id, agent, category, title, detail, risk, source, lastUsed, usageSince, reviewedAt, keys, policyMatch }) =>
-        ({ id, agent, category, title, detail, risk, source, lastUsed, usageSince, reviewedAt, keys, policyMatch: policyMatch || null })),
+      findings: list.map(({ id, agent, category, title, detail, risk, source, lastUsed, usageSince, reviewedAt, keys, policyMatch, policyManaged }) =>
+        ({ id, agent, category, title, detail, risk, source, lastUsed, usageSince, reviewedAt, keys, policyMatch: policyMatch || null, policyManaged: !!policyManaged })),
       ...(o.failOn ? { failOn: o.failOn, failing: failing.length } : {}) }, null, 2));
   } else {
     const color = process.stdout.isTTY && !process.env.NO_COLOR;
@@ -3897,4 +3913,4 @@ if (require.main === module) {
     if (process.env.PORT !== '0') console.log(`AI Access Auditor running at http://localhost:${server.address().port}/?token=${TOKEN}`); // the link opens the page; keep it to yourself
   });
 }
-module.exports = { scanAll, publicScan, exportReport, prepareUpdate, readyUpdate, changes, listPolicies, savePolicies, listChangelog, _test: { saveFile, scanLeftovers, scanEditorExtensions, gateInstall, gateStatus, isOurHook, historyFiles, refreshHistory, scanHistory, startWindowsHelper, revoke, restore, listBackups, ssRecords, iniFields, listeningSockets, cmdTokens, exeBase, normCmd, agentKey, scanCredentialManager, netstat, dangerReason, ipOwner, expireSecretBackups, updateRetryDue, netError, latestRelease, deleteBackup, sentSessions, sentInText, emptySent, sentMask, policyRegex, inOwnData, scanUploads } };
+module.exports = { scanAll, publicScan, exportReport, prepareUpdate, readyUpdate, changes, listPolicies, savePolicies, listChangelog, _test: { saveFile, scanLeftovers, scanEditorExtensions, gateInstall, gateStatus, isOurHook, historyFiles, refreshHistory, scanHistory, startWindowsHelper, revoke, restore, listBackups, ssRecords, iniFields, listeningSockets, cmdTokens, exeBase, normCmd, agentKey, scanCredentialManager, netstat, dangerReason, ipOwner, expireSecretBackups, updateRetryDue, netError, latestRelease, deleteBackup, sentSessions, sentInText, emptySent, sentMask, policyRegex, inOwnData, scanUploads, managedPolicies } };
