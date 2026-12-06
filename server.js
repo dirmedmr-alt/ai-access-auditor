@@ -2391,6 +2391,16 @@ function ipOwner(ip) {
   const hit = IP_OWNERS.find(([net, bits]) => Math.floor(n(ip) / 2 ** (32 - bits)) === Math.floor(n(net) / 2 ** (32 - bits)));
   return hit ? hit[2] : null;
 }
+// Is this file inside the app's own data folder (its login cookies, for example)? Looks at the first two folders
+// under the usual per-user data locations, so "Brave Browser" matches BraveSoftware/Brave-Browser and "Slack" matches Slack/.
+function inOwnData(file, app) {
+  const norm = x => String(x).toLowerCase().replace(/[^a-z0-9]/g, '');
+  const a = norm(app);
+  const m = String(file).replace(/\\/g, '/').match(/\/(?:application support|appdata\/roaming|appdata\/local|\.config)\/([^/]+)(?:\/([^/]+))?/i);
+  if (a.length < 3 || !m) return false;
+  const first = norm(m[1]);
+  return norm(m[1] + (m[2] || '')).includes(a) || (first.length >= 4 && a.includes(first));
+}
 function scanUploads() {
   const out = [];
   if (DEMO) return out;
@@ -2398,8 +2408,9 @@ function scanUploads() {
   for (const ev of events) {
     if (Date.now() - Date.parse(ev.firstAt) > 24 * 3600e3) continue;
     // an app's own data folder (its login cookies, for example) isn't someone else's secret
-    const app = ev.own ? ev.name.replace(/ Desktop$/, '').toLowerCase() : null;
-    const ownData = f => !!app && ['/application support/', '/appdata/roaming/', '/.config/'].some(d => f.replace(/\\/g, '/').toLowerCase().includes(`${d}${app}/`));
+    // (unless an AI agent started it: then a file it holds in someone's folder still counts)
+    const app = ev.by && !ev.own ? null : ev.name.replace(/ Desktop$/, '');
+    const ownData = f => !!app && inOwnData(f, app);
     const sensitive = ev.files.filter(f => SENSITIVE_RE.test(f) && !ownData(f));
     const port = ev.port === '443' ? '443, secure web' : ev.port === '80' ? '80, plain web' : ev.port === '22' ? '22, SSH' : ev.port;
     const owner = ipOwner(ev.ip);
@@ -2410,7 +2421,7 @@ function scanUploads() {
         + (ev.port === '80' ? ' · Not encrypted' : ' · Encrypted: where it went and how much can be seen, not what was inside')
         + `${ev.by ? ` · Started by ${ev.by}` : ''}`
         + `${ev.files.length ? ` · Files it has open: ${ev.files.map(f => f.replace(HOME, '~')).join(', ')}` : ''}`
-        + `${ev.own && ev.files.some(ownData) ? ` · The files in its own folder are ${ev.name}'s own data, such as its login cookies` : ''}`
+        + `${ev.files.some(ownData) ? ` · The files in its own folder are ${ev.name}'s own data, such as its login cookies` : ''}`
         + ` · Process ${ev.pid}: ${ev.cmd.replace(HOME, '~').slice(0, 160)}`,
       risk: (ev.by && !ev.own) || sensitive.length ? 'high' : 'medium', source: `upload ${ev.key} -> ${ev.ip}`,
       ...(PRIVACY[owner] ? { privacy: PRIVACY[owner] } : {}),
@@ -2508,6 +2519,20 @@ function listPolicies() {
   const v = readJson(POLICIES_FILE);
   return Array.isArray(v) ? v.filter(p => typeof p === 'string' && p.trim()).map(p => p.trim().slice(0, 200)).slice(0, 50) : [];
 }
+// Rules an organization sets for every computer, in a file only an administrator can write (the app only reads it):
+//   Mac:     /Library/Application Support/AI Access Auditor/policy.json
+//   Windows: %ProgramData%\AI Access Auditor\policy.json
+//   Linux:   /etc/ai-access-auditor/policy.json
+// Contents: { "organization": "Acme", "rules": ["Bash(*)", "MCP server: *"] }  (a plain list of rules also works).
+// These rules are shown with the user's own, can't be removed in the app, and fail --fail-on like any rule.
+const MANAGED_POLICY_FILE = process.env.AUDIT_MANAGED_POLICY || (MAC ? '/Library/Application Support/AI Access Auditor/policy.json'
+  : WIN ? path.join(process.env.ProgramData || 'C:\\ProgramData', 'AI Access Auditor', 'policy.json') : '/etc/ai-access-auditor/policy.json');
+function managedPolicies() {
+  const v = readJson(MANAGED_POLICY_FILE);
+  const rules = Array.isArray(v) ? v : v && Array.isArray(v.rules) ? v.rules : [];
+  const org = v && !Array.isArray(v) && typeof v.organization === 'string' ? v.organization.trim().slice(0, 80) : '';
+  return { organization: org, rules: [...new Set(rules.filter(p => typeof p === 'string' && p.trim()).map(p => p.trim().slice(0, 200)))].slice(0, 100) };
+}
 function savePolicies(patterns) {
   const list = [...new Set((Array.isArray(patterns) ? patterns : []).filter(p => typeof p === 'string' && p.trim()).map(p => p.trim().slice(0, 200)))].slice(0, 50);
   saveFile(POLICIES_FILE, JSON.stringify(list, null, 2));
@@ -2592,11 +2617,12 @@ function scanAll() {
   }
   const knownSet = new Set(known);
   list.forEach(f => { f.isNew = !knownSet.has(f.id) && !f.reviewedAt; });
-  const patterns = listPolicies();
+  const managed = managedPolicies().rules;
+  const patterns = [...managed, ...listPolicies().filter(p => !managed.includes(p))];
   if (patterns.length) {
     const regs = patterns.map(p => ({ p, re: policyRegex(p) }));
-    list.forEach(f => { f.policyMatch = policyMatch(f, regs); });
-  } else list.forEach(f => { f.policyMatch = null; });
+    list.forEach(f => { f.policyMatch = policyMatch(f, regs); f.policyManaged = !!f.policyMatch && managed.includes(f.policyMatch); });
+  } else list.forEach(f => { f.policyMatch = null; f.policyManaged = false; });
   recordChangeLog(list);
   return { scannedAt: new Date().toISOString(), findings: list, tcc: tcc.status, manual: MANUAL_CHECKS };
 }
@@ -3171,7 +3197,7 @@ const REPORT_TEXT = {
     todoUnused: n => `Revoke ${n} permission${n === 1 ? '' : 's'} never used`, cancelAt: x => `Cancel at ${x}`,
     byAgent: 'By agent', details: 'All grants', risk: 'Risk', grant: 'Grant', type: 'Type', lastUsed: 'Last used', stored: 'Stored in',
     never: 'Never', since: d => `since ${d}`, footer: 'Made on this computer by AI Access Auditor. Secrets are masked, and nothing was uploaded.',
-    app: 'app', mix: 'Risk mix' },
+    app: 'app', mix: 'Risk mix', policy: 'Policy' },
   fr: { title: 'Rapport des accès des agents IA', score: 'score de sécurité', status: ['Attention requise', 'À examiner', 'Tout va bien'],
     statusText: ['Des agents ont des accès étendus qui n’ont pas été vérifiés.', 'Certains agents ont plus d’accès qu’ils n’en ont besoin.', 'Il ne reste que quelques accès à vérifier.'],
     high: 'Risque élevé', medium: 'Moyen', low: 'Faible', reviewed: 'Vérifiés', unused: 'Inutilisés', agents: 'Agents', grants: 'Accès',
@@ -3180,7 +3206,7 @@ const REPORT_TEXT = {
     todoUnused: n => `Retirer ${n} autorisation${n === 1 ? '' : 's'} jamais utilisée${n === 1 ? '' : 's'}`, cancelAt: x => `Annuler sur ${x}`,
     byAgent: 'Par agent', details: 'Tous les accès', risk: 'Risque', grant: 'Accès', type: 'Type', lastUsed: 'Dernière utilisation', stored: 'Enregistré dans',
     never: 'Jamais', since: d => `depuis le ${d}`, footer: 'Généré sur cet ordinateur par AI Access Auditor. Les secrets sont masqués et rien n’a été envoyé.',
-    app: 'app', mix: 'Répartition des risques' },
+    app: 'app', mix: 'Répartition des risques', policy: 'Politique' },
   ar: { title: 'تقرير صلاحيات وكلاء الذكاء الاصطناعي', score: 'درجة الأمان', status: ['يحتاج إلى انتباه', 'يستحق نظرة', 'الوضع جيد'],
     statusText: ['لدى الوكلاء صلاحيات واسعة لم تُراجَع بعد.', 'لدى بعض الوكلاء صلاحيات أكثر مما يحتاجون.', 'بقيت صلاحيات قليلة فقط للمراجعة.'],
     high: 'خطورة عالية', medium: 'متوسطة', low: 'منخفضة', reviewed: 'تمت مراجعتها', unused: 'غير مستخدمة', agents: 'الوكلاء', grants: 'الصلاحيات',
@@ -3189,7 +3215,7 @@ const REPORT_TEXT = {
     todoUnused: n => `اسحب الأذونات التي لم تُستخدم قط (${n})`, cancelAt: x => `إلغاؤها لدى ${x}`,
     byAgent: 'حسب الوكيل', details: 'كل الصلاحيات', risk: 'الخطورة', grant: 'الصلاحية', type: 'النوع', lastUsed: 'آخر استخدام', stored: 'مكان الحفظ',
     never: 'أبدًا', since: d => `منذ ${d}`, footer: 'أُنشئ على هذا الحاسوب بواسطة AI Access Auditor. المفاتيح السرية مخفية، ولم يُرسَل أي شيء.',
-    app: 'التطبيق', mix: 'توزيع الخطورة' },
+    app: 'التطبيق', mix: 'توزيع الخطورة', policy: 'السياسة' },
   zh: { title: 'AI 代理权限报告', score: '安全评分', status: ['需要注意', '值得一看', '状态良好'],
     statusText: ['代理拥有尚未审核的大量权限。', '有些代理拥有的权限可能超出所需。', '只剩少数授权待审核。'],
     high: '高风险', medium: '中', low: '低', reviewed: '已审核', unused: '未使用', agents: '代理', grants: '授权',
@@ -3198,11 +3224,11 @@ const REPORT_TEXT = {
     todoUnused: n => `收回 ${n} 项从未使用的权限`, cancelAt: x => `在 ${x} 作废`,
     byAgent: '按代理', details: '所有授权', risk: '风险', grant: '授权', type: '类型', lastUsed: '上次使用', stored: '存储位置',
     never: '从未', since: d => `自 ${d} 起`, footer: '由 AI Access Auditor 在这台电脑上生成。密钥已遮盖，没有上传任何内容。',
-    app: '应用', mix: '风险分布' },
+    app: '应用', mix: '风险分布', policy: '策略' },
 };
 // A self-contained page with every grant, saved in Downloads and opened in the browser (Print → Save as PDF
 // makes a tidy PDF). Secrets are already masked in the findings; home folder paths are shown as ~.
-function exportReport(lang = 'en') {
+function reportHtml(lang = 'en') {
   const L = REPORT_TEXT[lang] ? lang : 'en', T = REPORT_TEXT[L], rtl = L === 'ar';
   const r = publicScan(), f = r.findings, now = new Date();
   const e = x => String(x == null ? '' : x).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -3230,7 +3256,7 @@ function exportReport(lang = 'en') {
   const bar = ['high', 'medium', 'low'].map(k => n(k) ? `<span class="seg ${k}" style="flex:${n(k)}" title="${e(riskLabel(k))}: ${n(k)}"></span>` : '').join('');
   const rows = a => f.filter(x => x.agent === a).sort((x, y) => order[x.risk] - order[y.risk] || x.category.localeCompare(y.category)).map(x => `
       <tr class="${x.reviewedAt ? 'done' : ''}"><td><span class="pill ${e(x.risk)}">${e(riskLabel(x.risk))}</span></td>
-        <td><div class="t">${ltr(e(home(x.title)))}${x.reviewedAt ? ` <span class="ok">✓ ${e(T.reviewed)}</span>` : ''}</div><div class="m sm">${ltr(e(home(x.detail)))}</div></td>
+        <td><div class="t">${ltr(e(home(x.title)))}${x.reviewedAt ? ` <span class="ok">✓ ${e(T.reviewed)}</span>` : ''}${x.policyMatch ? ` <span class="pol">${e(T.policy)}: ${ltr(e(x.policyMatch))}</span>` : ''}</div><div class="m sm">${ltr(e(home(x.detail)))}</div></td>
         <td class="m">${ltr(e(x.category))}</td><td>${lastUsed(x)}</td><td class="src">${ltr(e(home(x.source)))}</td></tr>`).join('');
   const shield = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.6-3 8.2-7 10-4-1.8-7-5.4-7-10V6z"/><path d="M9 12l2 2 4-4"/></svg>';
   const html = `<!doctype html><html lang="${L}" dir="${rtl ? 'rtl' : 'ltr'}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -3259,7 +3285,7 @@ tr:last-child td{border-bottom:0}th{font-size:11px;color:var(--mut);text-transfo
 .t{font-weight:600;word-break:break-word}.m{color:var(--mut)}.sm{font-size:12.5px;word-break:break-word}.src{font-size:12px;color:var(--mut);word-break:break-all;max-width:220px}
 .pill{font-size:11.5px;font-weight:650;padding:2px 9px;border-radius:99px;white-space:nowrap}
 .pill.high{background:#fde8e5;color:#b42d1f}.pill.medium{background:#fbf0dc;color:#8f5a08}.pill.low{background:#e3f3e8;color:#1f6b39}
-.unused{font-weight:600;color:var(--med)}.ok{font-size:11.5px;font-weight:600;color:var(--low);white-space:nowrap}tr.done .t{opacity:.75}
+.pol{font-size:11.5px;font-weight:650;color:var(--high);white-space:nowrap}.unused{font-weight:600;color:var(--med)}.ok{font-size:11.5px;font-weight:600;color:var(--low);white-space:nowrap}tr.done .t{opacity:.75}
 .agents td,.agents th{text-align:start}.num{text-align:end!important;font-variant-numeric:tabular-nums}
 .agent h3{display:flex;justify-content:space-between;align-items:baseline}.agent h3 span{font-size:13px;color:var(--mut);font-weight:500}
 footer{max-width:1080px;margin:0 auto;padding:0 28px 32px;color:var(--mut);font-size:12px}
@@ -3289,6 +3315,10 @@ ${agents.map(a => `<section class="card agent"><h3>${e(a)} <span>${f.filter(x =>
 </main>
 <footer>${e(T.footer)} · https://dirmedmr-alt.github.io/ai-access-auditor/</footer>
 </body></html>`;
+  return { html, now };
+}
+function exportReport(lang = 'en') {
+  const { html, now } = reportHtml(lang);
   const dir = exists(h('Downloads')) ? h('Downloads') : DATA_DIR;
   const file = path.join(dir, `AI-Access-Auditor-report-${now.toISOString().slice(0, 16).replace(/[T:]/g, '-')}.html`);
   saveFile(file, html);
@@ -3718,7 +3748,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/api/decisions') return send(res, 200, listDecisions());
     if (req.method === 'GET' && url.pathname === '/api/gate/status') return send(res, 200, gateStatus());
     if (req.method === 'GET' && url.pathname === '/api/changes') return send(res, 200, changes());
-    if (req.method === 'GET' && url.pathname === '/api/policies') return send(res, 200, { patterns: listPolicies() });
+    if (req.method === 'GET' && url.pathname === '/api/policies') return send(res, 200, { patterns: listPolicies(), managed: managedPolicies() });
     if (req.method === 'GET' && url.pathname === '/api/changelog') return send(res, 200, { entries: listChangelog(Number(url.searchParams.get('days')) || 30) });
     if (req.method === 'GET' && url.pathname === '/api/backups') return send(res, 200, listBackups());
     if (req.method === 'GET' && url.pathname === '/api/uploads/trusted') return send(res, 200, { trusted: uploadStore().trusted.map(k => ({ key: k, label: k.replace(HOME, '~') })) });
@@ -3780,6 +3810,9 @@ Usage: ai-access-auditor [options]
   --scan             list every grant, then exit
   --json             the same list as JSON (keys and tokens stay masked)
   --unused           only grants never used in the agents' session logs
+  --csv              the same list as CSV, for a spreadsheet or a ticket
+  --html             a full report page (safety score, what to do first, every grant) on the
+                     standard output: save it with  > report.html
   --fail-on <risk>   exit with code 1 if a grant not marked as reviewed is at
                      this risk or higher: high, medium or low (for CI). A grant
                      matching one of your Policies rules always fails, too.
@@ -3796,6 +3829,8 @@ function cliOptions(args) {
     else if (a === '--scan') o.scan = true;
     else if (a === '--json') o.json = o.scan = true;
     else if (a === '--unused') o.unused = o.scan = true;
+    else if (a === '--csv') o.csv = o.scan = true;
+    else if (a === '--html') o.html = o.scan = true;
     else if (a === '--fail-on' || a.startsWith('--fail-on=')) {
       const v = a.includes('=') ? a.split('=')[1] : args[++i];
       if (!['high', 'medium', 'low'].includes(v)) return { error: `--fail-on needs high, medium or low (got ${v === undefined ? 'nothing' : JSON.stringify(v)})` };
@@ -3816,11 +3851,21 @@ function runCli(o) {
   if (o.unused) list = list.filter(f => f.usageSince !== undefined && !f.lastUsed);
   const order = { high: 0, medium: 1, low: 2 };
   // a policy match fails CI regardless of risk: you said never to allow it
-  const failing = o.failOn ? list.filter(f => !f.reviewedAt && (f.policyMatch || order[f.risk] <= order[o.failOn])) : [];
-  if (o.json) {
+  // (a rule your organization set still fails after you mark the grant as reviewed)
+  const failing = o.failOn ? list.filter(f => f.policyManaged || (!f.reviewedAt && (f.policyMatch || order[f.risk] <= order[o.failOn]))) : [];
+  if (o.html) {
+    process.stdout.write(reportHtml('en').html);
+  } else if (o.csv) {
+    // cells that start with = + - @ would run as a formula in a spreadsheet: a leading ' keeps them text
+    const cell = v => { let t = v == null ? '' : String(v); if (/^[=+\-@\t\r]/.test(t)) t = "'" + t; return /[",\n\r]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
+    const head = ['agent', 'category', 'risk', 'grant', 'detail', 'source', 'last_used', 'never_used', 'reviewed', 'policy_rule', 'policy_set_by_organization'];
+    process.stdout.write([head, ...list.map(f => [f.agent, f.category, f.risk, f.title, f.detail, f.source, f.lastUsed || '',
+      f.usageSince !== undefined && !f.lastUsed ? 'yes' : '', f.reviewedAt || '', f.policyMatch || '', f.policyManaged ? 'yes' : ''])]
+      .map(row => row.map(cell).join(',')).join('\n') + '\n');
+  } else if (o.json) {
     console.log(JSON.stringify({ version: cliVersion() || null, os: r.os, scannedAt: new Date().toISOString(),
-      findings: list.map(({ id, agent, category, title, detail, risk, source, lastUsed, usageSince, reviewedAt, keys, policyMatch }) =>
-        ({ id, agent, category, title, detail, risk, source, lastUsed, usageSince, reviewedAt, keys, policyMatch: policyMatch || null })),
+      findings: list.map(({ id, agent, category, title, detail, risk, source, lastUsed, usageSince, reviewedAt, keys, policyMatch, policyManaged }) =>
+        ({ id, agent, category, title, detail, risk, source, lastUsed, usageSince, reviewedAt, keys, policyMatch: policyMatch || null, policyManaged: !!policyManaged })),
       ...(o.failOn ? { failOn: o.failOn, failing: failing.length } : {}) }, null, 2));
   } else {
     const color = process.stdout.isTTY && !process.env.NO_COLOR;
@@ -3886,4 +3931,4 @@ if (require.main === module) {
     if (process.env.PORT !== '0') console.log(`AI Access Auditor running at http://localhost:${server.address().port}/?token=${TOKEN}`); // the link opens the page; keep it to yourself
   });
 }
-module.exports = { scanAll, publicScan, exportReport, prepareUpdate, readyUpdate, changes, listPolicies, savePolicies, listChangelog, _test: { saveFile, scanLeftovers, scanEditorExtensions, gateInstall, gateStatus, isOurHook, historyFiles, refreshHistory, scanHistory, startWindowsHelper, revoke, restore, listBackups, ssRecords, iniFields, listeningSockets, cmdTokens, exeBase, normCmd, agentKey, scanCredentialManager, netstat, dangerReason, ipOwner, expireSecretBackups, updateRetryDue, netError, latestRelease, deleteBackup, sentSessions, sentInText, emptySent, sentMask, policyRegex } };
+module.exports = { scanAll, publicScan, exportReport, prepareUpdate, readyUpdate, changes, listPolicies, savePolicies, listChangelog, _test: { saveFile, scanLeftovers, scanEditorExtensions, gateInstall, gateStatus, isOurHook, historyFiles, refreshHistory, scanHistory, startWindowsHelper, revoke, restore, listBackups, ssRecords, iniFields, listeningSockets, cmdTokens, exeBase, normCmd, agentKey, scanCredentialManager, netstat, dangerReason, ipOwner, expireSecretBackups, updateRetryDue, netError, latestRelease, deleteBackup, sentSessions, sentInText, emptySent, sentMask, policyRegex, reportHtml, inOwnData, scanUploads, managedPolicies } };

@@ -69,9 +69,30 @@ npx github:dirmedmr-alt/ai-access-auditor --scan          # every grant, grouped
 npx github:dirmedmr-alt/ai-access-auditor --unused        # only grants never used
 npx github:dirmedmr-alt/ai-access-auditor --json          # as JSON, keys and tokens masked
 npx github:dirmedmr-alt/ai-access-auditor --fail-on high  # exit code 1 if a high-risk grant isn't marked as reviewed
+npx github:dirmedmr-alt/ai-access-auditor --csv > grants.csv     # for a spreadsheet or a ticket
+npx github:dirmedmr-alt/ai-access-auditor --html > report.html  # the full report page, to attach to a security review
 ```
 
 Or from a copy of this repository: `node server.js --scan`. Run `--help` for every option.
+
+## For teams: rules set by your organization
+
+An administrator can set rules on every computer with one file, for example through Jamf, Intune or a script. The app reads it, shows the rules as **Set by your organization**, and doesn't let the user remove them. A grant that matches one is flagged, and `--fail-on` fails on it even after the user marks the grant as reviewed.
+
+| | Put the file here |
+|---|---|
+| **Mac** | `/Library/Application Support/AI Access Auditor/policy.json` |
+| **Windows** | `%ProgramData%\AI Access Auditor\policy.json` |
+| **Linux** | `/etc/ai-access-auditor/policy.json` |
+
+```json
+{
+  "organization": "Acme",
+  "rules": ["Bash(*)", "MCP server: *"]
+}
+```
+
+Rules work as in Policies: `*` is a wildcard and case is ignored. A plain list (`["Bash(*)"]`) also works. Make sure only administrators can write to the file. It is a way to see and flag access on each computer, not a block: a user with administrator rights can still change an agent's settings.
 
 ## Browser extension
 

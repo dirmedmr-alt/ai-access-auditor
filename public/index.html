@@ -604,7 +604,7 @@ function row(f, ctx) {
     <span class="ck ${picked.has(f.id) ? 'on' : ''}" data-pick="${f.id}" title="Select"></span>
     <span class="ic ${f.risk}">${icon(f.category)}</span>
     <div style="min-width:0"><div class="ttl">${esc(f.title)}</div><div class="sub" title="${esc(f.detail)}">${esc(sub)}</div></div>
-    <div class="meta">${f.policyMatch ? `<span class="badge high" title="${esc(`Matches your policy rule: ${f.policyMatch}`)}">Policy</span>` : ''}${f.expiresAt ? `<span class="badge exp" title="Revoked automatically ${new Date(f.expiresAt).toLocaleString()}">⏱ ${timeLeft(f.expiresAt)}</span>` : ''}${f.isNew ? '<span class="badge new">New</span>' : ''}${f.usageSince !== undefined && !f.lastUsed ? `<span class="badge unused" title="${esc(lastUsedText(f))}">Unused</span>` : ''}${f.reviewedAt ? '<span class="badge ok">Reviewed</span>' : `<span class="badge ${f.risk}">${RISK_LABEL[f.risk]}</span>`}${icon('chev', 'chev')}</div>
+    <div class="meta">${f.policyMatch ? `<span class="badge high" title="${esc(f.policyManaged ? `Matches a rule set by your organization: ${f.policyMatch}` : `Matches your policy rule: ${f.policyMatch}`)}">Policy</span>` : ''}${f.expiresAt ? `<span class="badge exp" title="Revoked automatically ${new Date(f.expiresAt).toLocaleString()}">⏱ ${timeLeft(f.expiresAt)}</span>` : ''}${f.isNew ? '<span class="badge new">New</span>' : ''}${f.usageSince !== undefined && !f.lastUsed ? `<span class="badge unused" title="${esc(lastUsedText(f))}">Unused</span>` : ''}${f.reviewedAt ? '<span class="badge ok">Reviewed</span>' : `<span class="badge ${f.risk}">${RISK_LABEL[f.risk]}</span>`}${icon('chev', 'chev')}</div>
   </div>`;
 }
 
@@ -713,23 +713,27 @@ async function renderDecisions() {
 }
 
 // ---------- Policies: patterns you never want to allow, like "Bash(*)" or "MCP server: *" ----------
-let policyList = null;
+let policyList = null, managedPolicy = { organization: '', rules: [] };
 async function renderPolicies() {
   setHead('Policies', 'Flag grants you never want, like Bash(*) or an unapproved MCP server. Use * as a wildcard; matches ignore case.');
-  if (policyList === null) { $('#body').innerHTML = '<div class="empty">Loading…</div>'; policyList = (await api('policies')).patterns; if (view !== 'policies') return; }
+  if (policyList === null) { $('#body').innerHTML = '<div class="empty">Loading…</div>'; const pr = await api('policies'); policyList = pr.patterns; managedPolicy = pr.managed || { organization: '', rules: [] }; if (view !== 'policies') return; }
   const matches = data.findings.filter(f => f.policyMatch);
   $('#body').innerHTML = `
     <div class="card" style="padding:14px"><div style="display:flex;gap:8px">
       <input id="polInput" placeholder="e.g. Bash(*)" dir="ltr" style="flex:1;min-width:0">
       <button class="btn primary" data-poladd>Add rule</button>
     </div></div>
+    ${managedPolicy.rules.length ? `<div class="sec"><h3>Set by your organization${managedPolicy.organization ? ` · ${esc(managedPolicy.organization)}` : ''}</h3></div><div class="card nock">${managedPolicy.rules.map(p => `
+      <div class="item" style="grid-template-columns:32px 1fr auto"><span class="ic high">${icon('policies')}</span>
+        <div style="min-width:0"><div class="ttl" dir="ltr">${esc(p)}</div></div>
+        <div class="meta"><span class="badge ok">Managed</span></div></div>`).join('')}</div>` : ''}
     ${policyList.length ? `<div class="sec"><h3>Rules</h3></div><div class="card nock">${policyList.map(p => `
       <div class="item" style="grid-template-columns:32px 1fr auto"><span class="ic high">${icon('policies')}</span>
         <div style="min-width:0"><div class="ttl" dir="ltr">${esc(p)}</div></div>
         <div class="meta"><button class="btn" data-polrm="${esc(p)}">Remove</button></div></div>`).join('')}</div>` : ''}
     <div class="sec"><h3>Matching grants${matches.length ? ` · ${matches.length}` : ''}</h3></div>
     <div class="card nock">${matches.length ? matches.map(x => row(x, 'agent')).join('')
-      : `<div class="empty"><div class="big">✓</div>${policyList.length ? 'Nothing matches your rules right now.' : 'Add a rule above for anything you never want an agent to have.'}</div>`}</div>`;
+      : `<div class="empty"><div class="big">✓</div>${policyList.length || managedPolicy.rules.length ? 'Nothing matches your rules right now.' : 'Add a rule above for anything you never want an agent to have.'}</div>`}</div>`;
 }
 async function addPolicy(raw) {
   const p = raw.trim();
